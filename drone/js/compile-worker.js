@@ -1,5 +1,5 @@
 // Runs Clang off the main thread. The two large toolchain files are gzipped in the repo; this unpacks them on the way in.
-import { CLANG_ARGS, SKETCH } from './build-args.js';
+import { CLANG_ARGS, SKETCH, prepare } from './build-args.js';
 
 const CACHE = 'dead-reckoning-clang-22.0.0-13';
 const PACKED = { 'llvm.core.wasm': 22500568, 'llvm-resources.tar': 2605775 };
@@ -33,12 +33,12 @@ const ready = (async () => {
     realFetch(new URL('../cpp/drone.h', import.meta.url)).then((r) => r.text()),
     realFetch(new URL('../cpp/runtime.cpp', import.meta.url)).then((r) => r.text()),
   ]);
-  const files = { 'drone.h': header, 'runtime.cpp': runtime };
+  const files = { 'drone.h': header, 'Arduino.h': '#include "drone.h"\n', 'runtime.cpp': runtime };
   const build = async (code) => {
     let log = '';
     const dec = new TextDecoder(), sink = (b) => { if (b) log += dec.decode(b, { stream: true }); };
     try {
-      const out = await commands['clang++'](CLANG_ARGS, { ...files, [SKETCH]: code }, { stdout: sink, stderr: sink, fetchProgress: () => {} });
+      const out = await commands['clang++'](CLANG_ARGS, { ...files, [SKETCH]: prepare(code) }, { stdout: sink, stderr: sink, fetchProgress: () => {} });
       return { ok: true, wasm: out['sketch.wasm'], log };
     } catch (e) {
       return { ok: false, log: log || String(e) };

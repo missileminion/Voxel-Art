@@ -51,6 +51,8 @@ Run `tli_fit4.py`, then `mission.py`, then `export.py`.
 
 # Dead Reckoning (`drone.html`)
 
+**To play on a Mac:** double-click `Play Dead Reckoning.command`. It fetches the latest version and opens the game. Elsewhere, run `python3 tools/serve.py`.
+
 A dark-mode sandbox for autonomous craft: snap parts together, write the flight controller in C++, launch it into simulated weather, then
 scrub through the flight recorder to see what went wrong. Three craft, each with one job plus free flight:
 

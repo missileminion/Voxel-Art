@@ -22,15 +22,13 @@ const colors = HighlightStyle.define([
 
 export class Editor {
   constructor(el, { code, onChange, onRun }) {
-    this.view = new EditorView({
-      parent: el,
-      state: EditorState.create({ doc: code, extensions: [
+    this.extensions = [
         keymap.of([{ key: 'Mod-Enter', run: () => { onRun(); return true; } }, { key: 'Mod-s', run: () => true, preventDefault: true }, indentWithTab]),
         basicSetup, cpp(), indentUnit.of('  '), look, syntaxHighlighting(colors), lintGutter(), EditorView.lineWrapping,
         EditorView.contentAttributes.of({ 'aria-label': 'Sketch code' }),
         EditorView.updateListener.of((u) => { if (u.docChanged) onChange(u.state.doc.toString()); }),
-      ] }),
-    });
+    ];
+    this.view = new EditorView({ parent: el, state: EditorState.create({ doc: code, extensions: this.extensions }) });
   }
   get code() { return this.view.state.doc.toString(); }
   set code(text) { this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: text }, selection: { anchor: 0 }, scrollIntoView: true }); }
@@ -41,6 +39,8 @@ export class Editor {
       return { from, to: Math.max(from, Math.min(line.to, from + (/^\w+/.exec(doc.sliceString(from, line.to))?.[0].length ?? 1))), severity: p.severity, message: p.text };
     })));
   }
+  /** Replace everything and forget the undo history (used when switching craft). */
+  reset(text) { this.view.setState(EditorState.create({ doc: text, extensions: this.extensions })); }
   goTo(line, col) { const l = this.view.state.doc.line(Math.min(line, this.view.state.doc.lines)); this.view.dispatch({ selection: { anchor: Math.min(l.from + col - 1, l.to) }, scrollIntoView: true }); this.view.focus(); }
 }
 
@@ -48,13 +48,26 @@ export function readOnly(el, text) {
   return new EditorView({ parent: el, state: EditorState.create({ doc: text, extensions: [basicSetup, cpp(), EditorView.lineWrapping, look, syntaxHighlighting(colors), EditorState.readOnly.of(true), EditorView.contentAttributes.of({ 'aria-label': 'drone.h, read only' })] }) });
 }
 
-/** Clang's text output -> a list of problems worth showing. */
-export function parseLog(log) {
+// Plain-language help for the errors people hit most.
+const HELP = [
+  [/unknown type name 'String'/, 'There is no String type here. Use const char*, or print numbers with Serial.print().'],
+  [/use of undeclared identifier|no member named|unknown type name|undeclared identifier/, 'Check the spelling against the drone.h tab, and define your own functions above the line that uses them.'],
+  [/file not found/, 'Only drone.h, Arduino.h and the standard C++ headers exist here. Delete this line if you do not need it.'],
+  [/extraneous closing brace/, 'There is one } too many somewhere above.'],
+  [/expected '}'/, 'A { is never closed.'],
+  [/redefinition of/, 'The same name is defined twice. If you pasted new code, make sure the old code is gone.'],
+];
+
+/** Clang's text output -> a list of problems worth showing. `lines` is how long the sketch is. */
+export function parseLog(log, lines = Infinity) {
   const out = [];
   for (const l of log.split('\n')) {
     const m = /^(?:\.\/|\/)?([\w.]+):(\d+):(\d+): (fatal error|error|warning): (.*)$/.exec(l);
-    if (m) out.push({ file: m[1], line: m[1] === 'sketch.cpp' ? +m[2] : 0, col: +m[3], severity: m[4] === 'warning' ? 'warning' : 'error', text: m[1] === 'sketch.cpp' ? m[5] : `${m[1]} line ${m[2]}: ${m[5]}` });
-    const u = /undefined symbol: (.*)$/.exec(l);
+    if (m) {
+      const mine = m[1] === 'sketch.cpp', severity = m[4] === 'warning' ? 'warning' : 'error', help = severity === 'error' && HELP.find(([re]) => re.test(m[5]))?.[1], body = m[5].replaceAll('sketch::', '');
+      out.push({ file: m[1], line: mine ? Math.min(+m[2], lines) : 0, col: +m[2] > lines ? 1 : +m[3], severity, text: (mine ? body : `${m[1]} line ${m[2]}: ${body}`) + (help ? `. ${help}` : '') });
+    }
+    const u = /undefined symbol: (?:sketch::)?(.*)$/.exec(l);
     if (u) out.push({ line: 0, col: 1, severity: 'error', text: /^(setup|loop)\(\)$/.test(u[1]) ? `Your sketch needs a function: void ${u[1]}` : `${u[1]} is used but never defined` });
   }
   return out;
