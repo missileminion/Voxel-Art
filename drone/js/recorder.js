@@ -6,28 +6,33 @@ const INK = { grid: '#243034', text: '#93a4a8', head: '#eef4f3', hover: '#7d8f94
 const deg = 180 / Math.PI;
 export const LANES = [
   { id: 'height', name: 'Height', unit: 'm', span: 2, series: [{ n: 'true', f: 'z' }, { n: 'barometer', f: 'baro' }, { n: 'target', f: 'tz' }] },
-  { id: 'dist', only: 'quad', name: 'Distance to target', unit: 'm', span: 2, zero: true, series: [{ n: 'distance', f: 'dist' }] },
+  { id: 'dist', only: 'quad custom', name: 'Distance to target', unit: 'm', span: 2, zero: true, series: [{ n: 'distance', f: 'dist' }] },
   { id: 'speed', name: 'Airspeed', unit: 'm/s', span: 2, zero: true, series: [{ n: 'airspeed', f: 'airspeed' }] },
-  { id: 'climb', only: 'rocket balloon', name: 'Climb rate', unit: 'm/s', span: 2, series: [{ n: 'climb', f: 'vz' }] },
-  { id: 'force', only: 'rocket', name: 'Thrust and drag', unit: 'N', span: 20, zero: true, series: [{ n: 'thrust', f: 'push' }, { n: 'drag', f: 'drag' }] },
+  { id: 'climb', only: 'rocket balloon custom', name: 'Climb rate', unit: 'm/s', span: 2, series: [{ n: 'climb', f: 'vz' }] },
+  { id: 'force', only: 'rocket custom', name: 'Thrust and drag', unit: 'N', span: 20, zero: true, series: [{ n: 'thrust', f: 'push' }, { n: 'drag', f: 'drag' }] },
   { id: 'accel', name: 'Load', unit: 'g', span: 1, zero: true, series: [{ n: 'load', f: 'accel' }] },
-  { id: 'mach', only: 'rocket', name: 'Mach number', unit: '', span: 0.2, zero: true, series: [{ n: 'Mach', f: 'mach' }] },
-  { id: 'tilt', only: 'rocket balloon', name: 'Tilt from vertical', unit: '°', span: 10, zero: true, series: [{ n: 'tilt', f: 'tilt', k: deg }] },
+  { id: 'mach', only: 'rocket custom', name: 'Mach number', unit: '', span: 0.2, zero: true, series: [{ n: 'Mach', f: 'mach' }] },
+  { id: 'tilt', only: 'rocket balloon custom', name: 'Tilt from vertical', unit: '°', span: 10, zero: true, series: [{ n: 'tilt', f: 'tilt', k: deg }] },
   { id: 'fins', only: 'rocket', name: 'Fin servos', unit: '°', span: 5, series: [0, 1, 2, 3].map((i) => ({ n: `fin ${i}`, f: `s${i}` })) },
-  { id: 'over', only: 'balloon', name: 'Envelope pressure', unit: 'kPa', span: 1, zero: true, series: [{ n: 'above outside', f: 'over' }] },
-  { id: 'ballast', only: 'balloon', name: 'Ballast air', unit: 'g', span: 10, zero: true, series: [{ n: 'air', f: 'ballast' }] },
-  { id: 'act', only: 'balloon', name: 'Pump and valve', unit: '%', span: 10, zero: true, series: [{ n: 'pump', f: 'pump' }, { n: 'valve', f: 'valve' }] },
-  { id: 'wire', only: 'balloon', name: 'Burn wire', unit: '°C', span: 50, series: [{ n: 'temperature', f: 'wire' }] },
-  { id: 'size', only: 'balloon', name: 'Balloon diameter', unit: 'm', span: 0.5, zero: true, series: [{ n: 'diameter', f: 'balloon' }] },
-  { id: 'mass', only: 'rocket balloon', name: 'Mass', unit: 'kg', span: 0.1, series: [{ n: 'total', f: 'mass' }] },
-  { id: 'lean', only: 'quad', name: 'Lean', unit: '°', span: 10, series: [{ n: 'roll', f: 'roll', k: deg }, { n: 'pitch', f: 'pitch', k: deg }] },
+  { id: 'over', only: 'balloon custom', needs: 'envelope', name: 'Envelope pressure', unit: 'kPa', span: 1, zero: true, series: [{ n: 'above outside', f: 'over' }] },
+  { id: 'ballast', only: 'balloon custom', needs: 'envelope', name: 'Ballast air', unit: 'g', span: 10, zero: true, series: [{ n: 'air', f: 'ballast' }] },
+  { id: 'act', only: 'balloon custom', needs: 'envelope', name: 'Pump and valve', unit: '%', span: 10, zero: true, series: [{ n: 'pump', f: 'pump' }, { n: 'valve', f: 'valve' }] },
+  { id: 'wire', only: 'balloon custom', needs: 'burnwire', name: 'Burn wire', unit: '°C', span: 50, series: [{ n: 'temperature', f: 'wire' }] },
+  { id: 'size', only: 'balloon custom', needs: 'envelope', name: 'Balloon diameter', unit: 'm', span: 0.5, zero: true, series: [{ n: 'diameter', f: 'balloon' }] },
+  { id: 'mass', only: 'rocket balloon custom', name: 'Mass', unit: 'kg', span: 0.1, series: [{ n: 'total', f: 'mass' }] },
+  { id: 'lean', only: 'quad custom', name: 'Lean', unit: '°', span: 10, series: [{ n: 'roll', f: 'roll', k: deg }, { n: 'pitch', f: 'pitch', k: deg }] },
   { id: 'motors', only: 'quad', name: 'Motors', unit: '%', span: 10, zero: true, series: ['front L', 'front R', 'rear L', 'rear R'].map((n, i) => ({ n, f: `m${i}`, k: 100 })) },
   { id: 'wind', name: 'Wind at the craft', unit: 'm/s', span: 2, zero: true, series: [{ n: 'speed', f: 'wind' }] },
   { id: 'east', name: 'East position', unit: 'm', span: 2, series: [{ n: 'true', f: 'x' }, { n: 'GPS', f: 'gx' }] },
   { id: 'north', name: 'North position', unit: 'm', span: 2, series: [{ n: 'true', f: 'y' }, { n: 'GPS', f: 'gy' }] },
   { id: 'power', name: 'Power', unit: 'W', span: 20, zero: true, series: [{ n: 'draw', f: 'watts' }] },
   { id: 'volts', name: 'Battery', unit: 'V', span: 1, series: [{ n: 'voltage', f: 'volts' }] },
-  { id: 'temp', only: 'quad', name: 'Hottest motor', unit: '°C', span: 10, series: [{ n: 'temperature', f: 'temp' }] },
+  { id: 'temp', only: 'quad custom', name: 'Hottest motor', unit: '°C', span: 10, series: [{ n: 'temperature', f: 'temp' }] },
+  { id: 'out', only: 'custom', needs: 'power', name: 'Motor outputs', unit: '%', span: 10, zero: true, series: [] },
+  { id: 'servos', only: 'custom', needs: 'servo', name: 'Servos', unit: '°', span: 5, series: [] },
+  { id: 'depth', only: 'custom', needs: 'water', name: 'Depth', unit: 'm', span: 1, series: [{ n: 'depth', f: 'depth' }] },
+  { id: 'solar', only: 'custom', needs: 'solar', name: 'Solar power', unit: 'W', span: 10, zero: true, series: [{ n: 'from the sun', f: 'solar' }] },
+  { id: 'soc', name: 'Charge', unit: '%', span: 5, series: [{ n: 'battery', f: 'soc', k: 100 }] },
   { id: 'user', name: 'Your plots', unit: '', span: 0.1, series: [] },
 ];
 
@@ -51,17 +56,23 @@ export class Recorder {
   }
 
   /** Show the graphs that make sense for this kind of craft. */
-  setKind(kind) {
-    this.kind = kind; this.window = { quad: 20, rocket: 40, balloon: 900 }[kind]; this.shown = new Set(this.load(kind) ?? { quad: ['height', 'dist', 'lean', 'user'], rocket: ['height', 'speed', 'force', 'user'], balloon: ['height', 'climb', 'act', 'ballast'] }[kind]);
+  setKind(kind, craft) {
+    this.has = new Set(craft?.parts.map((p) => p.type)); if (craft?.launch?.mode === 'water') this.has.add('water');
+    const used = (types, prefix, k, name) => [...new Set((craft?.parts ?? []).filter((p) => types.includes(p.type)).map((p) => p.index))].sort().map((i) => ({ n: `${name} ${i}`, f: `${prefix}${i}`, k }));
+    const out = used(['rotor', 'thruster'], 'm', 100, 'output'); if (out.length) this.has.add('power');
+    if (kind === 'custom') { LANES.find((l) => l.id === 'out').series = out; LANES.find((l) => l.id === 'servos').series = used(['servo'], 's', 1, 'servo'); }
+    this.kind = kind; this.window = { quad: 20, rocket: 40, balloon: 900, custom: craft?.parts.some((p) => p.type === 'envelope') ? 300 : 40 }[kind]; this.shown = new Set(this.load(kind) ?? { quad: ['height', 'dist', 'lean', 'user'], rocket: ['height', 'speed', 'force', 'user'], balloon: ['height', 'climb', 'act', 'ballast'], custom: ['height', 'speed', 'out', 'servos', 'depth', 'user'] }[kind]);
     this.chips.replaceChildren(); this.clear();
     for (const l of LANES) {
-      if (l.only && !l.only.includes(kind)) continue;
+      if (!this.fits(l)) continue;
       const b = document.createElement('button'); b.textContent = l.name; b.className = 'chip'; b.setAttribute('aria-pressed', this.shown.has(l.id));
       b.onclick = () => { this.shown.has(l.id) ? this.shown.delete(l.id) : this.shown.add(l.id); b.setAttribute('aria-pressed', this.shown.has(l.id)); this.save(kind, [...this.shown]); this.layout(); };
       this.chips.append(b);
     }
     this.layout();
   }
+
+  fits(l) { return (!l.only || l.only.includes(this.kind)) && (!l.needs || this.kind !== 'custom' || this.has.has(l.needs)); }
 
   clear() { this.buf = new Float32Array(STRIDE * 3000); this.n = 0; this.events = []; this.plotNames = []; this.all = false; this.dirty = true; this.t0 = 0; this.t1 = this.window; }
 
@@ -121,7 +132,7 @@ export class Recorder {
   layout() {
     this.lanes.replaceChildren(); this.rows = [];
     for (const l of LANES) {
-      if (!this.shown.has(l.id) || (l.only && !l.only.includes(this.kind))) continue;
+      if (!this.shown.has(l.id) || !this.fits(l)) continue;
       const row = document.createElement('div'); row.className = 'lane';
       const key = document.createElement('div'); key.className = 'key';
       const h = document.createElement('b'); h.textContent = l.unit ? `${l.name} (${l.unit})` : l.name; key.append(h);

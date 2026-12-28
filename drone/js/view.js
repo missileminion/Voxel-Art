@@ -3,6 +3,7 @@ import * as THREE from '../../app/js/vendor/three.module.js';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import { terrain, SEA_LEVEL, rng } from './world.js';
 import { F } from './sim.js';
+import { orient } from './custom.js';
 
 const C = { sky: 0x1b2c3d, haze: 0x2b4252, space: 0x020408, sea: 0x17485a, grass: 0x4c7049, grass2: 0x426441, sand: 0xa2946e, rock: 0x6d767a, pad: 0x2c373c, white: 0xf2f3ee,
   orange: 0xf2703a, dark: 0x2a363b, carbon: 0x4a5960, metal: 0xaeb9bc, battery: 0x3a7be0, green: 0x35b57c, trunk: 0x55422f, leaf: 0x2f5a41 };
@@ -114,26 +115,36 @@ export class View {
     this.ball = new THREE.Mesh(new THREE.IcosahedronGeometry(1, 2), new THREE.MeshBasicMaterial({ color: C.orange, transparent: true, opacity: 0.1, depthWrite: false }));
     this.mast = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, -1, 0)]), new THREE.LineDashedMaterial({ color: C.orange, dashSize: 0.02, gapSize: 0.02 }));
     this.mast.computeLineDistances();
-    t.add(this.ring, this.ball, this.mast); this.scene.add(t);
+    t.add(this.ring, this.ball, this.mast); this.course = new THREE.Group(); this.scene.add(t, this.course);
   }
 
   setJob(job) {
-    this.target.visible = !!job.radius;
+    this.course.clear(); this.gateMats = [];
+    (job.course ?? []).forEach((c, i) => { // numbered gates: green once passed, orange for the next one
+      const m = new THREE.MeshBasicMaterial({ color: C.metal }), g = new THREE.Group(), R = job.radius; this.gateMats.push(m);
+      g.add(new THREE.Mesh(new THREE.TorusGeometry(R, job.water ? 0.12 : 0.3, 8, 48).rotateX(Math.PI / 2), m)); if (job.water) g.add(new THREE.Mesh(new THREE.ConeGeometry(0.6, 2, 10).translate(0, 1, 0), m)); else g.add(new THREE.Mesh(new THREE.TorusGeometry(R, 0.3, 8, 48).rotateY(i % 2 ? 0 : Math.PI / 2), m));
+      g.position.copy(V(c[0], c[1], job.water ? SEA_LEVEL + 0.1 : c[2])); this.course.add(g);
+    });
+    this.setGate(0);
+    this.target.visible = !!job.radius && !job.course;
     this.target.position.copy(V(...job.target));
     if (job.radius) { this.ring.scale.setScalar(job.radius); this.ball.scale.setScalar(job.radius); this.mast.scale.y = job.target[2]; }
   }
 
+  setGate(n) { this.gateMats.forEach((m, i) => m.color.set(i < n ? C.green : i === n ? C.orange : 0x6d7f86)); }
+
   /** Rebuild the craft model from its part list. Slots in `changed` drop into place. */
-  setCraft(craft, changed = []) {
+  setCraft(craft, changed = [], { xray = false, selected = null } = {}) {
+    const own = craft.kind === 'custom'; this.xray = xray; this.flaps = []; this.flames = [];
     this.craft.clear(); this.props = []; this.drops = []; this.finMeshes = []; this.data = craft;
     const [cx, cy, cz] = craft.com, balloon = craft.kind === 'balloon', by = craft.build;
     for (const p of craft.parts) {
       const g = new THREE.Group(), [x, y, z] = p.pos, [a, b, h] = p.size;
-      this.model(p, g, craft, by);
+      if (own) this.customModel(p, g, craft, xray); else this.model(p, g, craft, by);
       if (!g.children.length) continue;
       if (p.type === 'arm') g.rotation.y = Math.atan2(y, x);
-      if (p.type === 'nose') g.position.copy(V(0, 0, z - h / 3 - cz)); else g.position.copy(V(x - cx, y - cy, z - cz));
-      g.traverse((o) => { o.userData.slot = p.slot; });
+      if (own) { const o = p.type === 'nose' ? p.pos.map((v, k) => v - p.dir[k] * p.h / 3) : p.pos; g.position.copy(V(o[0] - cx, o[1] - cy, o[2] - cz)); } else if (p.type === 'nose') g.position.copy(V(0, 0, z - h / 3 - cz)); else g.position.copy(V(x - cx, y - cy, z - cz));
+      g.traverse((o) => { o.userData.slot = p.slot; o.userData.twin = p.twin; o.userData.shell = xray && p.type === 'tube'; });
       if (changed.includes(p.slot)) this.drops.push({ g, y: g.position.y, t: 0, delay: (p.index ?? 0) * 0.05 });
       this.craft.add(g);
     }
@@ -142,19 +153,21 @@ export class View {
     this.thrustArrows = craft.parts.filter((p) => p.type === 'rotor').map(() => this.arrow(C.orange));
     this.windArrow = this.arrow(0x5aa9f5);
     this.arrows.visible = false;
-    this.rest = -Math.min(...craft.contacts.map((c) => c.pos[2] - cz));
+    const low = -Math.min(...craft.contacts.map((c) => c.pos[2])); if (!this.dragging) this.lift = low; // height of the design's origin while building
+    this.rest = low + cz; this.home = own ? V(cx, cy, cz + this.lift) : null;
     // Balance marker: where the weight sits. Rockets also get a centre of pressure marker, which must sit below it.
     const dot = (color, at) => { const m = new THREE.Mesh(new THREE.OctahedronGeometry(Math.max(0.012, size * 0.025)), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true })); m.renderOrder = 9; m.position.y = at; this.craft.add(m); return m; };
-    this.markers = balloon ? [] : [dot(0xff4d7a, 0)]; if (craft.cp != null) this.markers.push(dot(0x5aa9f5, craft.cp - cz));
+    this.markers = balloon ? [] : [dot(0xff4d7a, 0)]; if (craft.cp != null) this.markers.push(dot(0x5aa9f5, craft.cp - cz)); if (craft.np != null) { const m = dot(0x5aa9f5, 0); m.position.x = craft.np - cx; this.markers.push(m); }
+    if (own) this.select(selected);
 
     // Things that appear in flight: parachutes, balloon, flame
     this.extras.clear();
     this.canopies = craft.parts.filter((p) => p.type === 'chute').map((c, i) => this.canopy(c, i));
     this.ball3d = null;
-    if (balloon) {
+    if (balloon || (own && craft.parts.some((p) => p.type === 'envelope'))) {
       const e = craft.parts.find((p) => p.type === 'envelope'), m = new THREE.Mesh(new THREE.IcosahedronGeometry(0.5, 3), flat(e.kind === 'latex' ? 0xf3efe6 : 0xb9d6e8, { roughness: 0.4, side: THREE.DoubleSide })); m.castShadow = true;
       const neck = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.16, 8).rotateX(Math.PI), m.material); neck.position.y = -0.53; m.add(neck);
-      this.ball3d = { m, line: this.string(0xc8d0cf), z: craft.parts.find((p) => p.type === 'box').size[2] / 2 - cz }; this.extras.add(m, this.ball3d.line);
+      this.ball3d = { m, line: this.string(0xc8d0cf), at: own ? V(e.attach[0] - cx, e.attach[1] - cy, e.attach[2] - cz) : new THREE.Vector3(0, craft.parts.find((p) => p.type === 'box').size[2] / 2 - cz, 0) }; this.extras.add(m, this.ball3d.line);
     }
     if (craft.kind === 'rocket') {
       const D = craft.aero.D; this.flame = new THREE.Group();
@@ -164,6 +177,14 @@ export class View {
       const H = craft.rail.length + 0.6; this.railMesh = new THREE.Group();
       this.railMesh.add(mesh(new THREE.BoxGeometry(0.03, H, 0.03), flat(C.metal), -D / 2 - 0.03, 0, H / 2), mesh(new THREE.BoxGeometry(0.5, 0.03, 0.05), flat(C.dark), 0, 0, 0.02), mesh(new THREE.BoxGeometry(0.05, 0.03, 0.5), flat(C.dark), 0, 0, 0.02)); this.extras.add(this.railMesh);
     } else this.flame = this.railMesh = null;
+    if (own) {
+      craft.parts.filter((p) => p.type === 'srm').forEach((p, i) => {
+        const f = new THREE.Group(), D = p.dia, at = p.pos.map((v, k) => v - p.dir[k] * p.len / 2);
+        f.add(new THREE.Mesh(new THREE.ConeGeometry(D * 0.6, 1, 10).rotateX(Math.PI).translate(0, -0.5, 0), new THREE.MeshBasicMaterial({ color: 0xffa640, transparent: true, opacity: 0.85 }))); this.turn(f, p.axis); f.position.copy(V(at[0] - cx, at[1] - cy, at[2] - cz)); f.visible = false; this.craft.add(f); this.flames.push({ f, D });
+      });
+      if (craft.rail) { const H = craft.rail.length + 0.6, x = Math.min(...craft.contacts.map((c) => c.pos[0])) - cx - 0.04; this.ownRail = new THREE.Group(); this.ownRail.add(mesh(new THREE.BoxGeometry(0.03, H, 0.03), flat(C.metal), x, 0, H / 2)); this.extras.add(this.ownRail); } else this.ownRail = null;
+      this.railTilt = null;
+    }
   }
 
   string(color) { const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), new THREE.LineBasicMaterial({ color })); l.frustumCulled = false; l.set = (a, b) => { const p = l.geometry.attributes.position; p.setXYZ(0, a.x, a.y, a.z); p.setXYZ(1, b.x, b.y, b.z); p.needsUpdate = true; }; return l; }
@@ -176,6 +197,64 @@ export class View {
     g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0xc8d0cf }))); g.visible = false;
     const line = this.string(0xc8d0cf); line.visible = false; this.extras.add(g, line);
     return { g, line, c };
+  }
+
+  /** Models are built upright, then turned the way the part points. */
+  turn(g, axis) { if (axis === 'forward') g.rotation.z = -Math.PI / 2; else if (axis === 'back') g.rotation.z = Math.PI / 2; else if (axis === 'down') g.rotation.x = Math.PI; else if (axis === 'left') g.rotation.x = -Math.PI / 2; else if (axis === 'right') g.rotation.x = Math.PI / 2; }
+
+  /** Free-form craft: every part is drawn at its true size. */
+  customModel(p, g, craft, xray) {
+    const [a, b, h] = p.axis ? orient(p.axis, p.size) : p.size, block = (color, o) => g.add(mesh(new THREE.BoxGeometry(a, h, b), flat(color, o)));
+    if (p.type === 'motor' || p.type === 'rotor' || p.type === 'nose' || p.type === 'leg') this.model({ ...p, size: [a, b, h] }, g, craft, {});
+    else if (p.type === 'tube') { const m = (c) => flat(c, { flatShading: false, transparent: xray, opacity: xray ? 0.35 : 1, depthWrite: !xray }); g.add(mesh(new THREE.CylinderGeometry(a / 2, a / 2, h, 24, 1, !p.sealed), Object.assign(m(p.sealed ? 0xe9c23b : C.white), { side: THREE.DoubleSide }))); if (!p.sealed) g.add(mesh(new THREE.CylinderGeometry(a / 2 + 0.0006, a / 2 + 0.0006, h * 0.05, 24, 1, true), m(C.orange), 0, 0, h * 0.2)); }
+    else if (p.type === 'surface') this.panel(p, g);
+    else if (p.type === 'beam') g.add(mesh(new THREE.CylinderGeometry(a / 2, a / 2, h, 8), flat(C.carbon)));
+    else if (p.type === 'srm') g.add(mesh(new THREE.CylinderGeometry(a / 2, a / 2, h, 16), flat(C.dark)), mesh(new THREE.CylinderGeometry(a * 0.2, a * 0.35, a * 0.4, 12), flat(C.metal), 0, 0, -h / 2 - a * 0.15));
+    else if (p.type === 'thruster') { g.add(mesh(new THREE.CylinderGeometry(a / 2, a / 2, h * 0.45, 20, 1, true), flat(C.dark, { side: THREE.DoubleSide })), mesh(new THREE.CylinderGeometry(0.018, 0.012, h, 10), flat(0x3d8fe0))); for (let i = 0; i < 3; i++) { const m = mesh(new THREE.BoxGeometry(a * 0.46, 0.003, 0.018), flat(C.white)); m.geometry.translate(a * 0.23, 0, 0); m.rotation.y = i * 2.094; g.add(m); } }
+    else if (p.type === 'foam') block(C.white); else if (p.type === 'box') { block(0xf0efe8); g.add(mesh(new THREE.BoxGeometry(a + 0.004, h * 0.16, b + 0.004), flat(C.orange))); }
+    else if (p.type === 'battery') { block(C.battery); g.add(mesh(new THREE.BoxGeometry(a * 0.55, h * 0.6, b + 0.002), flat(C.white))); }
+    else if (p.type === 'solar') { block(0x16264f); const nx = Math.round(a / 0.127), ny = Math.round(b / 0.127), pts = []; for (let i = 0; i <= nx; i++) pts.push(new THREE.Vector3(-a / 2 + i * a / nx, h, -b / 2), new THREE.Vector3(-a / 2 + i * a / nx, h, b / 2)); for (let i = 0; i <= ny; i++) pts.push(new THREE.Vector3(-a / 2, h, -b / 2 + i * b / ny), new THREE.Vector3(a / 2, h, -b / 2 + i * b / ny)); g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0x9fb2d8 }))); }
+    else if (p.type === 'wheel') g.add(mesh(new THREE.CylinderGeometry(a / 2, a / 2, b, 18).rotateX(Math.PI / 2), flat(C.dark)), mesh(new THREE.CylinderGeometry(a * 0.25, a * 0.25, b * 1.05, 12).rotateX(Math.PI / 2), flat(C.metal)));
+    else if (p.type === 'tank') g.add(mesh(new THREE.BoxGeometry(a, h, b), flat(0x2f8fb5, { transparent: true, opacity: 0.75 })));
+    else if (p.type === 'burnwire') g.add(mesh(new THREE.TorusGeometry(0.02, 0.0025, 5, 14), flat(C.orange)));
+    else if (p.type === 'chute' || p.type === 'valve') g.add(mesh(new THREE.CylinderGeometry(a / 2, a / 2, h, 12), flat(p.type === 'chute' ? C.orange : C.metal)));
+    else if (p.type !== 'envelope' && p.type !== 'charge') block({ carrier: C.green, computer: 0x1d2326, sensors: C.white, servo: 0x3d62b0, ballast: 0x7a6a4a, pump: C.dark }[p.type] ?? C.metal);
+    this.turn(g, p.axis);
+  }
+
+  /** A wing panel: four corners, a little thickness, and a hinged flap if it has a servo. */
+  panel(p, g) {
+    const at = (f, e, n) => p.root.map((v, k) => v + p.f[k] * f + p.e[k] * e + p.n[k] * n - p.pos[k]), c = p.chord, hinge = p.index < 0 ? -c / 2 : -c / 4;
+    const cross = [p.f[1] * p.e[2] - p.f[2] * p.e[1], p.f[2] * p.e[0] - p.f[0] * p.e[2], p.f[0] * p.e[1] - p.f[1] * p.e[0]], hand = cross.reduce((s, v, k) => s + v * p.n[k], 0);
+    const slab = (f0, f1, color, origin = [0, 0, 0]) => {
+      const t = p.thick / 2, q = [[f0, 0], [f1, 0], [f1 - p.sweep, p.span], [f0 - p.sweep, p.span]], v = [...q.map(([f, e]) => at(f, e, t)), ...q.map(([f, e]) => at(f, e, -t))].map((x) => V(...x.map((y, k) => y - origin[k])));
+      const geo = new THREE.BufferGeometry().setFromPoints([0, 1, 2, 0, 2, 3, 4, 6, 5, 4, 7, 6, 0, 4, 5, 0, 5, 1, 1, 5, 6, 1, 6, 2, 2, 6, 7, 2, 7, 3, 3, 7, 4, 3, 4, 0].map((_, i, all) => v[all[hand > 0 ? i : i - (i % 3) + [0, 2, 1][i % 3]]])); geo.computeVertexNormals();
+      const m = new THREE.Mesh(geo, flat(color, { side: THREE.DoubleSide })); m.castShadow = m.receiveShadow = true; return m;
+    };
+    g.add(slab(hinge, c / 2, p.f[2] ? C.orange : C.white));
+    if (p.index >= 0) {
+      const o = at(hinge, 0, 0), pivot = new THREE.Group(), sign = hand > 0 ? -1 : 1;
+      pivot.add(slab(-c / 2, hinge - c * 0.01, C.orange, o)); pivot.position.copy(V(...o)); g.add(pivot);
+      this.flaps.push({ pivot, axis: V(...at(hinge, p.span, 0).map((v, k) => v - o[k])).normalize(), sign, index: p.index });
+    }
+  }
+
+  /** Outline the selected part. */
+  select(slot) {
+    if (this.outline) { this.outline.removeFromParent(); this.outline.geometry.dispose(); this.outline = null; }
+    const box = new THREE.Box3(), pose = [this.craft.position.clone(), this.craft.quaternion.clone()]; this.craft.position.set(0, 0, 0); this.craft.quaternion.identity(); this.craft.updateMatrixWorld(true);
+    const mine = slot ? this.craft.children.filter((g) => g.userData.slot === slot) : [];
+    mine.forEach((g) => box.expandByObject(g)); this.craft.position.copy(pose[0]); this.craft.quaternion.copy(pose[1]); this.craft.updateMatrixWorld(true);
+    if (box.isEmpty()) return;
+    this.outline = new THREE.Box3Helper(box.expandByScalar(0.006), 0xffd166); this.outline.material.depthTest = false; this.outline.renderOrder = 10; this.craft.add(this.outline);
+  }
+
+  /** Start moving the part under the pointer. Moves along the two axes you see best. */
+  grab(ev, slot) {
+    const hit = this.hits(ev).find((h) => h.object.userData.slot === slot); if (!hit) return null;
+    const look = new THREE.Vector3(); this.camera.getWorldDirection(look); const [x, y, z] = [look.x, look.y, look.z].map(Math.abs), n = new THREE.Vector3(+(x >= y && x >= z), +(y > x && y >= z), +(z > x && z > y));
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(n, hit.point), from = hit.point.clone(); this.dragging = true;
+    return { twin: !!hit.object.userData.twin, move: (e) => { const p = this.ray(e).ray.intersectPlane(plane, new THREE.Vector3()); if (!p) return null; p.sub(from); return [p.x, -p.z, p.y]; }, end: () => { this.dragging = false; } };
   }
 
   /** The shape of one part, centred on its own position. */
@@ -206,7 +285,7 @@ export class View {
       }
       const disc = new THREE.Mesh(new THREE.CircleGeometry(R, 40).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: C.white, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }));
       g.add(blades, disc, mesh(new THREE.ConeGeometry(0.007, 0.014, 8), flat(C.orange), 0, 0, 0.007));
-      this.props[p.index] = { blades, disc, p, group: g };
+      this.props.push({ blades, disc, p, group: g });
     } else if (p.type === 'tube') {
       const band = (z0, len, color) => g.add(mesh(new THREE.CylinderGeometry(a / 2, a / 2, len, 24), flat(color, { flatShading: false }), 0, 0, z0 + len / 2 - h / 2));
       band(0, h * 0.62, C.white); band(h * 0.62, h * 0.05, C.orange); band(h * 0.67, h * 0.33, C.white);
@@ -236,16 +315,16 @@ export class View {
 
   /** Parachutes, balloon, flame, smoke, moving fins, and the sky thinning out with height. */
   inFlight(s, pos, wind, smoke, dt) {
-    const up = new THREE.Vector3(0, 1, 0), q = this.craft.quaternion, body = (z) => new THREE.Vector3(0, z, 0).applyQuaternion(q).add(pos);
+    const up = new THREE.Vector3(0, 1, 0), q = this.craft.quaternion, body = (v) => v.clone().applyQuaternion(q).add(pos), com = this.data.com;
     const flow = s ? V(s[F.wx] - s[F.vx], s[F.wy] - s[F.vy], s[F.wz] - s[F.vz]) : new THREE.Vector3(); // where drag points
     this.canopies.forEach(({ g, line, c }, i) => {
       const open = s ? s[F.chute0 + i] : 0; g.visible = line.visible = open > 0.02; if (!g.visible) return;
-      const dir = flow.clone().normalize(), D = c.D * 0.75 * Math.max(0.15, open), at = body((c.attach ?? c.pos)[2] - this.data.com[2]);
+      const dir = flow.clone().normalize(), D = c.D * 0.75 * Math.max(0.15, open), o = c.attach ?? c.pos, at = body(V(o[0] - com[0], o[1] - com[1], o[2] - com[2]));
       g.scale.set(D, D * (1.5 - open * 0.5), D); g.quaternion.setFromUnitVectors(up, dir); g.position.copy(at).addScaledVector(dir, c.line + D * 0.95); line.set(at, at.clone().addScaledVector(dir, c.line));
     });
     if (this.ball3d) {
-      const e = this.data.parts.find((p) => p.type === 'envelope'), D = s ? s[F.balloon] : Math.cbrt(6 * e.mass0V / Math.PI), { m, line, z } = this.ball3d; m.visible = line.visible = D > 0.05;
-      if (m.visible) { const at = body(z), dir = up.clone().addScaledVector(s ? flow : V(...wind).multiplyScalar(0.4), 0.06).normalize(), L = 2; m.scale.setScalar(D); m.quaternion.setFromUnitVectors(up, dir); m.position.copy(at).addScaledVector(dir, L + D * 0.61); line.set(at, at.clone().addScaledVector(dir, L)); }
+      const e = this.data.parts.find((p) => p.type === 'envelope'), D = s ? s[F.balloon] : Math.cbrt(6 * e.mass0V / Math.PI), { m, line, at: tie } = this.ball3d; m.visible = line.visible = D > 0.05;
+      if (m.visible) { const at = body(tie), dir = up.clone().addScaledVector(s ? flow : V(...wind).multiplyScalar(0.4), 0.06).normalize(), L = 2; m.scale.setScalar(D); m.quaternion.setFromUnitVectors(up, dir); m.position.copy(at).addScaledVector(dir, L + D * 0.61); line.set(at, at.clone().addScaledVector(dir, L)); }
     }
     if (this.flame) {
       const on = s && s[F.push] > 1; this.flame.visible = !!on; if (on) { const D = this.data.aero.D; this.flame.scale.set(1, D * 5 * (0.9 + Math.random() * 0.25) * Math.min(1.6, 0.5 + s[F.push] / 400), 1); }
@@ -253,6 +332,9 @@ export class View {
       const tilt = s ? this.railTilt : new THREE.Quaternion(); this.railMesh.quaternion.copy(tilt); this.railMesh.position.set(0, 0, 0);
       this.finMeshes.forEach((m, i) => { m.rotation.x = s ? -s[F.s0 + i] * Math.PI / 180 : 0; });
     }
+    this.flames.forEach(({ f, D }, i) => { f.visible = !!s && (Math.round(s[F.lit]) >> i & 1) === 1; if (f.visible) f.scale.set(1, D * 7 * (0.9 + Math.random() * 0.25), 1); });
+    this.flaps.forEach(({ pivot, axis, sign, index }) => pivot.quaternion.setFromAxisAngle(axis, s ? sign * s[F.s0 + index] * Math.PI / 180 : 0));
+    if (this.ownRail) { if (s && !this.railTilt) this.railTilt = q.clone(); this.ownRail.quaternion.copy(s ? this.railTilt : new THREE.Quaternion()); this.ownRail.position.set(s ? 0 : com[0], 0, 0); }
     const o = new THREE.Object3D(); this.puffs.count = Math.min(600, smoke.length);
     for (let i = 0; i < this.puffs.count; i++) { const [x, y, z, age] = smoke[i]; o.position.copy(V(x, y, z)); o.scale.setScalar(this.size * (0.1 + age * 0.45)); o.rotation.set(i, i * 2, 0); o.updateMatrix(); this.puffs.setMatrixAt(i, o.matrix); }
     this.puffs.instanceMatrix.needsUpdate = true;
@@ -273,21 +355,22 @@ export class View {
 
   frameCraft() {
     const s = this.size, up = this.data.kind === 'balloon' ? 1.9 : this.data.kind === 'rocket' ? 0.12 : 0;
-    this.camera.position.set(s * 2.1, this.rest + up + s * (this.data.kind === 'quad' ? 1.5 : 0.35), s * 2.5); this.controls.target.set(0, this.rest + up, 0); this.last.set(0, this.rest, 0);
+    this.camera.position.set(s * 2.1, this.rest + up + s * (this.data.kind === 'quad' || this.data.kind === 'custom' ? 1.1 : 0.35), s * 2.5); this.controls.target.set(0, this.rest + up, 0); this.last.set(0, this.rest, 0);
   }
-  frameFlight() { const k = this.data.kind, s = k === 'quad' ? 1 : k === 'rocket' ? Math.max(2.2, this.size * 2.4) : 3.6, up = k === 'balloon' ? 2.6 : 0; this.last.set(0, this.rest, 0); this.camera.position.set(-2.9 * s, 1.7 + (s - 1) * 0.5 + up, 2.7 * s); this.controls.target.set(0, this.rest + up, 0); }
+  frameFlight() { const k = this.data.kind, s = k === 'quad' ? 1 : k === 'custom' ? Math.min(3, Math.max(0.8, this.size * 1.4)) : k === 'rocket' ? Math.max(2.2, this.size * 2.4) : 3.6, up = k === 'balloon' ? 2.6 : 0; this.last.set(0, this.rest, 0); this.camera.position.set(-2.9 * s, 1.7 + (s - 1) * 0.5 + up, 2.7 * s); this.controls.target.set(0, this.rest + up, 0); }
 
-  /** Which slot was clicked, if any. */
-  pick(ev) {
+  /** Where the pointer is aiming. */
+  ray(ev) {
     const b = this.renderer.domElement.getBoundingClientRect(), ray = new THREE.Raycaster();
-    ray.setFromCamera(new THREE.Vector2((ev.clientX - b.left) / b.width * 2 - 1, 1 - (ev.clientY - b.top) / b.height * 2), this.camera);
-    return ray.intersectObjects(this.craft.children, true).find((h) => h.object.userData.slot)?.object.userData.slot;
+    ray.setFromCamera(new THREE.Vector2((ev.clientX - b.left) / b.width * 2 - 1, 1 - (ev.clientY - b.top) / b.height * 2), this.camera); return ray;
   }
+  hits(ev) { return this.ray(ev).intersectObjects(this.craft.children, true).filter((h) => h.object.userData.slot); }
+  pick(ev) { const h = this.hits(ev); return (h.find((x) => !x.object.userData.shell) ?? h[0])?.object.userData.slot; } // see-through tubes let you pick what is inside
 
   /** s: an interpolated recorder row, or null while building. trail: rows up to the playhead. */
   render(s, dt, wind, trail, smoke = []) {
     const t = performance.now() / 1000;
-    const pos = s ? V(s[F.x], s[F.y], s[F.z]) : new THREE.Vector3(0, this.rest, 0);
+    const pos = s ? V(s[F.x], s[F.y], s[F.z]) : this.home ?? new THREE.Vector3(0, this.rest, 0);
     this.craft.position.copy(pos);
     if (s) this.craft.quaternion.set(s[F.qx], s[F.qz], -s[F.qy], s[F.qw]).normalize(); else this.craft.quaternion.identity();
     this.markers.forEach((m) => { m.visible = !s; });
@@ -305,7 +388,7 @@ export class View {
     this.arrows.visible = !!s && this.showArrows && !crashed;
     if (this.arrows.visible) {
       const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.craft.quaternion);
-      this.thrustArrows.forEach((a, i) => { const q = this.props[i].group; a.position.copy(q.position).applyQuaternion(this.craft.quaternion).add(pos); a.quaternion.copy(this.craft.quaternion); a.set(Math.max(0, s[F.T0 + i]) / (this.data.mass * 9.81) * 1.6); });
+      this.thrustArrows.forEach((a, i) => { const q = this.props[i].group; a.position.copy(q.position).applyQuaternion(this.craft.quaternion).add(pos); a.quaternion.copy(this.craft.quaternion).multiply(q.quaternion); a.set(Math.max(0, s[F.T0 + i]) / (this.data.mass * 9.81) * 1.6); });
       const w = V(s[F.wx], s[F.wy], s[F.wz]), sp = w.length(), k = Math.max(1, this.size * 1.6);
       this.windArrow.position.copy(pos).addScaledVector(new THREE.Vector3(0, 1, 0), this.size * 1.6).addScaledVector(w, -0.05 * k); this.windArrow.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), sp > 0.01 ? w.divideScalar(sp) : new THREE.Vector3(0, 1, 0)); this.windArrow.set(sp * 0.1 * k); this.windArrow.children.forEach((c) => { c.scale.x = c.scale.z = k; });
     }
@@ -337,6 +420,7 @@ export class View {
 
     // Camera rides along with the craft, keeping whatever angle you dragged it to
     const move = pos.clone().sub(this.last); this.last.copy(pos);
+    if (!s && this.home) move.set(0, 0, 0); // building: moving a part must not move the camera
     this.camera.position.add(move); this.controls.target.add(move);
     this.controls.update();
     const floor = Math.max(terrain(this.camera.position.x, -this.camera.position.z), SEA_LEVEL) + 0.15;

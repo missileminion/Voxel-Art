@@ -99,3 +99,6 @@ export const KINDS = {
 export const count = Object.values(KINDS).reduce((n, k) => n + Object.values(k.parts).reduce((a, l) => a + l.filter((p) => !p.none).length, 0), 0);
 export const part = (kind, slot, id) => KINDS[kind].parts[slot].find((p) => p.id === id) ?? KINDS[kind].parts[slot].find((p) => p.id === KINDS[kind].start[slot]);
 export const partNote = (p) => [p.note, !p.hideMass && !p.none && g(p.mass)].filter(Boolean).join(' · ');
+
+/** Raw lists for the free-form builder. */
+export const LISTS = { sensors, battery: [...new Map([...smallBattery, ...battery].map((b) => [b.id, b])).values()].sort((a, b) => a.cells * a.ah - b.cells * b.ah), chutes, servos, emotor, prop, body, nose, srm, charge, envelope, gas, box, burnwire: burnwire.filter((p) => !p.none), valve: valve.filter((p) => !p.none), pump: pump.filter((p) => !p.none) };

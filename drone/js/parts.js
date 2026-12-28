@@ -2,6 +2,7 @@
 // Body axes: x forward, y left, z up. A rocket stands on the pad with its nose along +z.
 import { part, ESP32 } from './catalog.js';
 import { airState } from './world.js';
+import { assembleCustom, estimateCustom } from './custom.js';
 
 const G = 9.80665, RPM = Math.PI / 30;
 export const R_GAS = 8.314462, M_AIR = 0.0289652;
@@ -11,7 +12,12 @@ const CARRIER = 0.04;
 
 // ---- Mass properties
 /** Moments of inertia of one part about its own centre. size is [x, y, z] or, for round shapes, [diameter, diameter, height]. */
-export function ownInertia({ mass: m, size: [a, b, c], shape }) {
+export function ownInertia(p) {
+  if (p.axis && p.axis !== 'up' && p.axis !== 'down' && p.shape !== 'box') { // a round part lying down: work it out upright, then turn it
+    const k = p.axis === 'left' || p.axis === 'right' ? 1 : 0, s = [...p.size]; [s[k], s[2]] = [s[2], s[k]];
+    const I = ownInertia({ mass: p.mass, size: s, shape: p.shape }); [I[k], I[2]] = [I[2], I[k]]; return I;
+  }
+  const { mass: m, size: [a, b, c], shape } = p;
   const r = a / 2;
   if (shape === 'tube') return [m * (r * r / 2 + c * c / 12), m * (r * r / 2 + c * c / 12), m * r * r]; // thin wall
   if (shape === 'rod') return [m * (r * r / 4 + c * c / 12), m * (r * r / 4 + c * c / 12), m * r * r / 2]; // solid cylinder
@@ -20,17 +26,18 @@ export function ownInertia({ mass: m, size: [a, b, c], shape }) {
   return [m * (b * b + c * c) / 12, m * (a * a + c * c) / 12, m * (a * a + b * b) / 12];
 }
 
-/** Total mass, centre of mass and principal inertia. Sets r (position from the centre of mass) on every part.
- *  Tethered parts (a balloon) add mass but swing freely, so they don't add inertia. Crafts are near-symmetric, so products of inertia are ignored. */
+/** Total mass, centre of mass, moments of inertia I and products P [xy, xz, yz]. Sets r (position from the centre of mass) on every part.
+ *  Tethered parts (a balloon) add mass but swing freely, so they don't add inertia.  */
 export function massProperties(parts) {
   const rigid = parts.filter((p) => !p.tethered), m = rigid.reduce((s, p) => s + p.mass, 0);
-  const com = [0, 1, 2].map((k) => rigid.reduce((s, p) => s + p.mass * p.pos[k], 0) / m), I = [0, 0, 0];
+  const com = [0, 1, 2].map((k) => rigid.reduce((s, p) => s + p.mass * p.pos[k], 0) / m), I = [0, 0, 0], P = [0, 0, 0];
   for (const p of parts) p.r = p.pos.map((v, k) => v - com[k]);
   for (const p of rigid) {
     const [x, y, z] = p.r, o = ownInertia(p);
     I[0] += o[0] + p.mass * (y * y + z * z); I[1] += o[1] + p.mass * (x * x + z * z); I[2] += o[2] + p.mass * (x * x + y * y);
+    P[0] += p.mass * x * y; P[1] += p.mass * x * z; P[2] += p.mass * y * z;
   }
-  return { mass: parts.reduce((s, p) => s + p.mass, 0), rigidMass: m, com, I };
+  return { mass: parts.reduce((s, p) => s + p.mass, 0), rigidMass: m, com, I, P };
 }
 
 // ---- Propellers
@@ -74,7 +81,7 @@ export const chargePressure = (grams, volume) => grams / 1000 * 119.2 * 1837 / v
 
 // ---- Assembly
 export function assemble(kind, build) {
-  const craft = { quad: assembleQuad, rocket: assembleRocket, balloon: assembleBalloon }[kind](build, (slot) => part(kind, slot, build[slot]));
+  const craft = kind === 'custom' ? assembleCustom(build) : { quad: assembleQuad, rocket: assembleRocket, balloon: assembleBalloon }[kind](build, (slot) => part(kind, slot, build[slot]));
   const mp = massProperties(craft.parts);
   return Object.assign(craft, mp, { kind, build: { ...build } });
 }
@@ -132,7 +139,7 @@ function assembleRocket(build, get) {
     add('fin', area * thick * 1850, [e[0] * rho, e[1] * rho, finZ - root * 0.55], [thick, span, root], 'box', { slot: 'fins', index: i, angle: a, slope: setSlope / (fins.n / 2), area, cp: [e[0] * rho, e[1] * rho, finZ - xf], root, tipC, span, sweep, thick, foot: finZ, chord: (root + tipC) / 2 });
     if (!servo.none) add('servo', servo.mass, [e[0] * r * 0.6, e[1] * r * 0.6, finZ - root * 0.4], [0.012, 0.023, 0.025], 'box', { slot: 'finServo', index: i, torque: servo.torque, rate: servo.rate, watts: servo.watts });
   }
-  add('srm', srm.mass, [0, 0, srm.len / 2], [srm.dia, srm.dia, srm.len], 'rod', { slot: 'srm', curve: srm.curve, impulse: srm.impulse, dry: srm.mass - srm.propellant, propellant: srm.propellant, name: srm.name });
+  add('srm', srm.mass, [0, 0, srm.len / 2], [srm.dia, srm.dia, srm.len], 'rod', { slot: 'srm', ign: -1, dir: [0, 0, 1], curve: srm.curve, impulse: srm.impulse, dry: srm.mass - srm.propellant, propellant: srm.propellant, name: srm.name });
   const bay = L - srm.len, zAv = srm.len + bay * 0.5, bayL = Math.max(0.05, bay * 0.35), vol = Math.PI * body.bore ** 2 / 4 * bayL;
   add('computer', ESP32.mass, [0.008, 0, zAv], [0.012, 0.028, 0.055], 'box', { slot: 'esp32' });
   add('carrier', CARRIER + 0.06, [0, 0, zAv], [0.006, body.bore * 0.7, 0.12], 'box', { slot: 'esp32' }); // on a plywood sled
@@ -161,7 +168,7 @@ function assembleBalloon(build, get) {
   if (!pump.none) add('pump', pump.mass, [0, by * 0.2, -bz * 0.05], [0.06, 0.03, 0.04], 'box', { slot: 'pump', flow: pump.flow, head: pump.head, watts: pump.watts });
   if (!valve.none) add('valve', valve.mass, [0, -by * 0.2, bz * 0.1], [0.025, 0.025, 0.04], 'rod', { slot: 'valve', orifice: valve.orifice, watts: valve.watts });
   if (!wire.none) add('burnwire', wire.mass, [0, 0, bz / 2 + 0.01], [0.03, 0.01, 0.01], 'box', { slot: 'burnwire', ohms: wire.ohms, d: wire.d, len: wire.len });
-  add('chute', ch.mass, [0, 0, bz / 2 + 0.05], [0.1, 0.1, 0.06], 'rod', { slot: 'main', channel: 0, D: ch.D, Cd: ch.Cd, strength: ch.strength, line: ch.D * 1.3, attach: [0, 0, bz / 2] });
+  add('chute', ch.mass, [0, 0, bz / 2 + 0.05], [0.1, 0.1, 0.06], 'rod', { slot: 'main', channel: 0, auto: true, D: ch.D, Cd: ch.Cd, strength: ch.strength, line: ch.D * 1.3, attach: [0, 0, bz / 2] });
   const payload = parts.reduce((s, p) => s + p.mass, 0) + env.mass, air = airState({ temp: 15, elevation: 0 }, 0);
   const lift = payload * (1 + build.fill), rhoGas = air.p * gas.M / (R_GAS * air.T), V0 = lift / (air.rho - rhoGas), gasMass = V0 * rhoGas;
   const vMax = Math.PI / 6 * (env.kind === 'latex' ? env.burst : env.D) ** 3;
@@ -182,7 +189,7 @@ export const sphereCd = (Re) => 0.47 - 0.24 / (1 + Math.exp(-(Re - 3.4e5) / 5e4)
 // ---- Workshop estimates, from the same formulas the simulator uses
 export function estimate(craft, weather) {
   const air = airState(weather, 0);
-  return { quad: estimateQuad, rocket: estimateRocket, balloon: estimateBalloon }[craft.kind](craft, air, weather);
+  return { quad: estimateQuad, rocket: estimateRocket, balloon: estimateBalloon, custom: estimateCustom }[craft.kind](craft, air, weather);
 }
 
 function estimateQuad(craft, { rho }) {
