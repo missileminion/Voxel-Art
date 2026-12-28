@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#151d20">
+<title>Dead Reckoning</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M8 8l16 16M24 8L8 24' stroke='%23dfe8e8' stroke-width='3'/%3E%3Cg fill='none' stroke='%23f2602b' stroke-width='3'%3E%3Ccircle cx='7' cy='7' r='5'/%3E%3Ccircle cx='25' cy='7' r='5'/%3E%3Ccircle cx='7' cy='25' r='5'/%3E%3Ccircle cx='25' cy='25' r='5'/%3E%3C/g%3E%3C/svg%3E">
+<link rel="stylesheet" href="drone/style.css">
+</head>
+<body data-tab="build">
+<header>
+  <h1>Dead Reckoning</h1>
+  <label class="job">Craft <select id="kind"></select></label>
+  <label class="job">Job <select id="job"></select></label>
+  <span id="compiler" role="status"></span>
+  <button id="launch" class="primary">Launch</button>
+</header>
+<main>
+  <section id="side">
+    <nav role="tablist" aria-label="Workshop">
+      <button role="tab" data-t="build">Build</button><button role="tab" data-t="code">Code</button><button role="tab" data-t="weather">Weather</button><button role="tab" data-t="recorder" class="narrow">Recorder</button>
+    </nav>
+    <div id="build" class="pane" role="tabpanel" aria-label="Build">
+      <dl id="stats"></dl>
+      <p id="warn" role="status"></p>
+      <div id="slots"></div>
+      <div id="sliders"></div>
+      <details id="massbox"><summary><b>Mass and inertia</b></summary><table id="mass"></table><p class="note">Inertia in kg·cm² about the balance point: how hard each part makes the craft to turn. x points forward, y left, z up along a rocket. A tethered balloon adds weight but no inertia.</p></details>
+      <p class="note"><span id="count"></span> in the database. "Typical" marks a usual value for that kind of part, not one from a data sheet or test.</p>
+    </div>
+    <div id="code" class="pane" role="tabpanel" aria-label="Code">
+      <div class="files"><button id="fSketch" aria-pressed="true">sketch.cpp</button><button id="fHeader" aria-pressed="false">drone.h</button><select id="examples" aria-label="Load an example"></select></div>
+      <div id="editor"></div><div id="header" hidden></div>
+      <div id="console" role="log" aria-label="Console"></div>
+    </div>
+    <div id="weather" class="pane" role="tabpanel" aria-label="Weather"></div>
+  </section>
+  <section id="view" aria-label="3D view">
+    <div id="brief"></div>
+    <div id="hud" hidden></div>
+    <div id="card" hidden></div>
+    <button id="arrows" hidden aria-pressed="true" title="Orange: propeller thrust. Blue: wind.">Force arrows</button>
+  </section>
+  <section id="recorder" aria-label="Flight recorder">
+    <div id="transport">
+      <button id="play" disabled>Play</button>
+      <span id="clock">0.0 s</span>
+      <div id="speeds" role="group" aria-label="Playback speed"></div>
+      <button id="zoom" aria-pressed="false">Whole flight</button>
+      <button id="csv" disabled>Download CSV</button>
+      <div id="chips" role="group" aria-label="Graphs"></div>
+    </div>
+    <div id="lanes"></div>
+  </section>
+</main>
+<script type="module" src="drone/js/main.js"></script>
+</body>
+</html>
