@@ -49,7 +49,7 @@ summary::before { content: ""; align-self: center; border: 4px solid transparent
 .slider small { grid-column: 1 / -1; display: flex; justify-content: space-between; color: var(--dim); font-weight: 400; }
 .presets { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; } .note { color: var(--dim); margin: 0 0 14px; }
 
-.files { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); } .files select { margin-left: auto; min-width: 0; }
+.files { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid var(--line); } .files select, #copy { margin-left: auto; min-width: 0; }
 #editor, #header { flex: 1; min-height: 0; overflow: hidden; background: var(--well); }
 #console { flex: 0 0 24%; min-height: 84px; overflow: auto; border-top: 1px solid var(--line); padding: 8px 12px; font: 12px/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--panel); overflow-wrap: anywhere; }
 #console p { margin: 0; white-space: pre-wrap; } #console .error, #console .fail, #console .crash { color: var(--bad); } #console .success { color: var(--good); } #console .info, #console .warning { color: var(--dim); }
@@ -61,6 +61,7 @@ summary::before { content: ""; align-self: center; border: 4px solid transparent
 #hud { left: 12px; top: 12px; display: grid; grid-template-columns: auto auto; gap: 1px 14px; min-width: 190px; } #hud dt { color: var(--dim); } #hud dd { margin: 0; text-align: right; font-weight: 600; }
 #hud dl { display: contents; } #hold { grid-column: 1 / -1; margin-top: 6px; } #hold progress { width: 100%; height: 8px; accent-color: var(--good); display: block; }
 #card { left: 50%; bottom: 16px; transform: translateX(-50%); width: min(430px, calc(100% - 24px)); padding: 15px 17px; } #card h2 { margin: 0 0 4px; font-size: 18px; } #card.success h2 { color: var(--good); } #card.failed h2 { color: var(--bad); } #card p { margin: 0 0 12px; } #card div { display: flex; gap: 8px; }
+#card .hint { border-left: 3px solid var(--accent); padding-left: 10px; }
 #arrows { position: absolute; right: 12px; top: 12px; font-size: 13px; }
 
 #transport { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; font-size: 13px; } #transport button { padding: 3px 9px; }

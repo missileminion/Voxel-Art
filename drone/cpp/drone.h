@@ -6,11 +6,16 @@
 //                    +yaw = turns left (counter-clockwise from above)
 //           The craft starts on the pad facing east, so yaw 0 means "nose to the east".
 //           A rocket stands on its tail: its long axis is body z.
+//           So to move toward +x at yaw 0, pitch is positive. To move toward +y, roll is NEGATIVE.
 // Timing    loop() runs 250 times a second.
+// Names     your sketch may define its own PID, limit, dt and so on. Yours are used instead of the ones here.
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <concepts>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string_view>
 
 struct Vec3 { float x = 0, y = 0, z = 0; };
@@ -40,6 +45,17 @@ inline float radians(float deg) { return deg * PI / 180; }
 inline float degrees(float rad) { return rad * 180 / PI; }
 inline float limit(float x, float max) { return std::clamp(x, -max, max); }
 inline float wrap(float a) { return std::atan2(std::sin(a), std::cos(a)); }   // to -PI..PI
+
+// The usual Arduino helpers
+using byte = uint8_t;
+using boolean = bool;
+constexpr float DEG_TO_RAD = PI / 180, RAD_TO_DEG = 180 / PI, HALF_PI = PI / 2, TWO_PI = PI * 2;
+template <class A, class B> constexpr auto min(A a, B b) { return a < b ? a : b; }
+template <class A, class B> constexpr auto max(A a, B b) { return a > b ? a : b; }
+template <class T, class A, class B> constexpr T constrain(T x, A lo, B hi) { return x < lo ? (T)lo : x > hi ? (T)hi : x; }
+template <class T> constexpr T sq(T x) { return x * x; }
+inline float map(float x, float inLo, float inHi, float outLo, float outHi) { return outLo + (x - inLo) * (outHi - outLo) / (inHi - inLo); }
+using std::abs, std::isnan;
 
 // ---- Sensors. All of them are noisy, and some drift.
 namespace imu {
@@ -102,10 +118,12 @@ struct SerialPort {   // prints to the console
   void begin(long) {}
   template <class... A> void printf(const char* format, A... values) { std::printf(format, values...); }
   void print(const char* s) { std::printf("%s", s); }
-  void print(double x, int digits = 2) { std::printf("%.*f", digits, x); }
-  void print(float x, int digits = 2) { print((double)x, digits); }
-  void print(int x) { std::printf("%d", x); }
-  void print(unsigned long x) { std::printf("%lu", x); }
+  void print(std::string_view s) { std::printf("%.*s", (int)s.size(), s.data()); }
+  void print(char c) { std::printf("%c", c); }
+  void print(bool b) { std::printf("%d", b); }
+  template <std::floating_point T> void print(T x, int digits = 2) { std::printf("%.*f", digits, (double)x); }
+  template <std::integral T> void print(T x) { if constexpr (std::is_signed_v<T>) std::printf("%lld", (long long)x); else std::printf("%llu", (unsigned long long)x); }
+  void print(Vec3 v) { std::printf("%.2f, %.2f, %.2f", v.x, v.y, v.z); }
   template <class... A> void println(A... v) { if constexpr (sizeof...(v) > 0) print(v...); std::printf("\n"); }
 };
 inline SerialPort Serial;

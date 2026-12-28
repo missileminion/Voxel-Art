@@ -69,7 +69,7 @@ export class Sim {
     this.impulse = 0; this.push = 0; this.dragN = 0; this.buffet = [0, 0, 0];
     this.soc = 1; this.volts = craft.battery.cells * 4.2; this.amps = 0;
     this.crashed = false; this.done = false; this.endAt = Infinity; this.outcome = null; this.holdTime = 0; this.bestHold = 0; this.peak = 0; this.flown = false; this.landed = null;
-    this.events = [];
+    this.events = []; this.noted = new Set(); this.ran = false; this.away = 0;
     const rand = this.rand = rng(seed);
     this.wind = new Wind(rng(seed + 77)); this.wake = rng(seed + 990);
     this.misalign = [(this.wake() - 0.5) * 0.006, (this.wake() - 0.5) * 0.006]; // no real motor pushes perfectly straight
@@ -102,18 +102,43 @@ export class Sim {
     this.mass = m.mass; this.com = m.com; this.I = m.I; this.placeContacts();
   }
 
+  /** What probably went wrong, in terms of the code or the build. */
+  advice() {
+    const kind = this.craft.kind, job = this.job, out = (ch) => this.charges.find((c) => c.channel === ch)?.fired;
+    if (kind === 'quad') {
+      if (this.peak < 1) return this.ran ? 'It never left the ground. Raise the throttle above craft::hoverThrottle().' : 'It never left the ground, because your code never sets the motors. Call motors::mix() or motors::setAll() in loop().';
+      if (this.flat) return 'The battery ran out. Fit a bigger one, or finish sooner.';
+      if (job.radius && this.away > 0) return this.away > 1 ? 'It drove itself away from the ring, faster than the wind could push it. A lean angle probably has the wrong sign: +pitch moves it forward (+x at yaw 0), +roll moves it right (-y at yaw 0).' : 'The wind carried it away. Compare gps::position() with job::target() and lean towards the target.';
+      if (this.crashed && this.peak > 3) return 'Look at the lean and motor graphs just before the crash. If it flipped, a roll or pitch sign may be reversed, or the gains may be too high.';
+      if (job.radius) return this.bestHold > 0 ? 'It reached the ring but did not stay. Less overshoot helps: try a lower approach speed or a stronger response to speed error.' : 'It never reached the ring. Compare gps::position() with job::target().';
+    }
+    if (kind === 'rocket' && this.crashed) {
+      if (this.chutes.some((c) => c.torn)) return 'A parachute was destroyed. Open it nearer the peak, when the rocket is slowest, or use a stronger one or a smaller charge.';
+      if (!out(0) && !out(1)) return 'No parachute was fired. Watch baro::altitude(), and when it stops rising call pyro::fire(0), then pyro::fire(1) lower down.';
+      if (!out(1)) return 'The main parachute never fired. Call pyro::fire(1) when baro::altitude() drops below about 120 m.';
+      return 'The parachutes were fired but did not slow it enough. Fire them higher, use bigger ones, or check the charge pressure in the Build tab.';
+    }
+    if (kind === 'balloon' && job.band && !this.held30) return 'It never held the height long enough. Pump air in to sink, and open the valve to rise.';
+    if (kind === 'balloon' && job.band && this.envelope) return 'The balloon was never cut loose. Call burnwire::heat(true) once the hold is done.';
+    return '';
+  }
+
   crash(text) {
     if (this.crashed) return;
     this.crashed = true; this.motorDead.fill(true);
     this.event('crash', text); this.finish('failed', text, 3);
   }
-  finish(result, text, after = 2) { if (this.outcome) return; this.outcome = { result, text }; this.endAt = Math.min(this.endAt, this.t + after); }
+  finish(result, text, after = 2) { if (this.outcome) return; this.outcome = { result, text, hint: result === 'success' ? '' : this.advice() }; this.endAt = Math.min(this.endAt, this.t + after); }
 
   // ---- Things the sketch can switch
-  setMotor(i, value) { if (i >= 0 && i < this.duty.length) this.duty[i] = Number.isFinite(value) ? clamp(value, 0, 1) : 0; }
+  /** Tell the pilot, once, when the sketch switches something this craft doesn't carry. */
+  missing(what) { if (!this.noted.has(what)) { this.noted.add(what); this.event('fail', `Your code uses ${what}, but this craft has none fitted`); } }
+  setMotor(i, value) { if (!this.rotors.length) { if (value) this.missing('motors (quadcopter code?)'); return; } this.ran = true; if (i >= 0 && i < this.duty.length) this.duty[i] = Number.isFinite(value) ? clamp(value, 0, 1) : 0; }
   /** kind 0: fire pyro channel, 1: servo angle in degrees, 2: valve 0..1, 3: pump 0..1, 4: burn wire on/off */
   actuate(kind, index, value) {
     if (!Number.isFinite(value)) return;
+    const has = [this.charges.some((c) => c.channel === index), this.servos.length, this.valve, this.pump, this.wire][kind];
+    if (!has) { if (value) this.missing([`ejection charge ${index}`, 'fin servos', 'a valve', 'a pump', 'a burn wire'][kind]); return; }
     if (kind === 0) this.fire(index);
     else if (kind === 1 && index >= 0 && index < 4) this.servoCmd[index] = clamp(value, -15, 15);
     else if (kind === 2) this.valveCmd = clamp(value, 0, 1);
@@ -395,6 +420,10 @@ export class Sim {
     if (h > this.peak) this.peak = h;
     else if (!this.peaked && this.flown && !this.envelope && this.craft.kind !== 'quad' && this.peak - h > 3) { this.peaked = true; this.event('info', `Peak: ${Math.round(this.peak)} m`); }
     if (this.outcome) return;
+    if (j.radius && this.distance() > 250) { // no way back: say so now instead of running out the clock
+      const wind = Math.hypot(...this.wind.v.slice(0, 2)), speed = Math.hypot(this.v[0], this.v[1]);
+      this.away = speed > wind + 2 ? 2 : 1; this.event('fail', 'Lost: more than 250 m from the ring'); this.finish('failed', 'It flew out of range', 0); return;
+    }
     if ((j.radius || j.band) && !this.held30) {
       const inside = j.radius ? this.distance() <= j.radius : this.envelope && Math.abs(h - j.target[2]) <= j.band;
       if (inside) {

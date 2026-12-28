@@ -51,7 +51,7 @@ for (const [id, k] of Object.entries(KINDS)) $('kind').append(el('option', { val
 $('kind').value = kind;
 $('kind').onchange = async () => {
   toWorkshop(); kind = $('kind').value; store.set('kind', kind); restore();
-  flight = null; recorder.setKind(kind); $('play').disabled = $('csv').disabled = true; head = 0; setSpeeds();
+  flight = null; $('console').replaceChildren(); recorder.setKind(kind); $('play').disabled = $('csv').disabled = true; head = 0; setSpeeds();
   slots(); jobs(); examples(); await loadCode(); refreshJob(); view.frameCraft();
 };
 function jobs() { $('job').replaceChildren(...Object.entries(JOBS).filter(([, j]) => (j.kind ?? kind) === kind).map(([id, j]) => el('option', { value: id, textContent: j.name }))); $('job').value = job; }
@@ -148,17 +148,22 @@ view.renderer.domElement.addEventListener('pointerup', (e) => {
 // ---- Code
 const EXAMPLES = {
   quad: [['hover', 'First hover'], ['blank', 'Blank'], ['hold', 'Position hold (spoiler)']],
-  rocket: [['ballistic', 'First launch'], ['blank', 'Blank'], ['deploy', 'Dual deploy (spoiler)'], ['rollhold', 'Dual deploy with fin steering (spoiler)']],
-  balloon: [['ride', 'First balloon'], ['blank', 'Blank'], ['float', 'Float and cut away (spoiler)']],
+  rocket: [['ballistic', 'First launch'], ['empty', 'Blank'], ['deploy', 'Dual deploy (spoiler)'], ['rollhold', 'Dual deploy with fin steering (spoiler)']],
+  balloon: [['ride', 'First balloon'], ['empty', 'Blank'], ['float', 'Float and cut away (spoiler)']],
 };
-const starter = () => cpp(`${EXAMPLES[kind][0][0]}.cpp`), savedCode = () => store.get(`code:${kind}`) ?? (kind === 'quad' ? store.get('code') : null);
+const starter = () => cpp(`${EXAMPLES[kind][0][0]}.cpp`), savedCode = () => [store.get(`code:${kind}`), kind === 'quad' && store.get('code')].find((c) => typeof c === 'string' && c.trim());
 const [header, first] = await Promise.all([cpp('drone.h'), savedCode() ?? starter()]);
 const editor = new Editor($('editor'), { code: first, onChange: (c) => store.set(`code:${kind}`, c), onRun: launch });
-async function loadCode() { const k = kind, code = savedCode() ?? await starter(); if (k === kind) { editor.code = code; editor.mark([]); } }
+async function loadCode() { const k = kind, code = savedCode() ?? await starter(); if (k === kind) { editor.reset(code); file('sketch'); } }
 function examples() { $('examples').replaceChildren(el('option', { value: '', textContent: 'Load an example…' }), ...EXAMPLES[kind].map(([value, textContent]) => el('option', { value, textContent }))); }
 readOnly($('header'), header);
-function file(which) { const h = which === 'header'; $('editor').hidden = h; $('header').hidden = !h; $('fSketch').setAttribute('aria-pressed', !h); $('fHeader').setAttribute('aria-pressed', h); }
+function file(which) { const h = which === 'header'; $('editor').hidden = h; $('header').hidden = !h; $('fSketch').setAttribute('aria-pressed', !h); $('fHeader').setAttribute('aria-pressed', h); $('copy').hidden = !h; $('examples').hidden = h; }
 $('fSketch').onclick = () => file('sketch'); $('fHeader').onclick = () => file('header');
+$('copy').onclick = async () => {
+  const brief = `Write a sketch for a simulated ${KINDS[kind].name.toLowerCase()}. Use only what this header provides, and mind its axis and sign conventions. Job: ${JOBS[job].brief}\n\n--- drone.h ---\n${header}\n--- working starter sketch ---\n${await starter()}`;
+  try { await navigator.clipboard.writeText(brief); $('copy').textContent = 'Copied'; } catch { $('copy').textContent = 'Your browser blocked copying'; }
+  setTimeout(() => { $('copy').textContent = 'Copy for an AI chat'; }, 1800);
+};
 $('examples').onchange = async () => {
   const pick = $('examples'), name = pick.value, title = pick.selectedOptions[0].textContent; pick.value = '';
   editor.code = await cpp(`${name}.cpp`); file('sketch'); editor.mark([]); say('info', `Loaded "${title}". Undo in the editor brings your code back.`);
@@ -180,7 +185,8 @@ async function compile(code) {
   if (last?.code === code) return last.wasm;
   const id = ++buildId, r = await new Promise((ok) => { waiting.set(id, ok); compiler.postMessage({ id, code }); });
   if (!r) return null;
-  const problems = parseLog(r.log); editor.mark(problems);
+  if (editor.code !== code) return null; // edited or switched craft meanwhile
+  const problems = parseLog(r.log, code.split('\n').length); editor.mark(problems);
   for (const p of problems) say(p.severity, p.text, p.line ? p : null);
   if (!r.ok) { if (!problems.some((p) => p.severity === 'error')) say('error', r.log.trim() || 'Compile failed'); return null; }
   last = { code, wasm: r.wasm }; return r.wasm;
@@ -195,20 +201,34 @@ function refreshLaunch() {
 }
 $('launch').onclick = () => (inAir() ? stop() : launch());
 
+/** A message over the 3D view about something that stopped a launch. */
+function notice(title, text, action) {
+  const c = $('card'); c.className = 'failed'; c.hidden = false;
+  c.replaceChildren(el('h2', { textContent: title }), el('p', { textContent: text }), el('div', {}, ...(action ? [el('button', { textContent: action[0], onclick: () => { c.hidden = true; action[1](); } })] : []), el('button', { textContent: 'Close', onclick: () => { c.hidden = true; } })));
+}
+
 async function launch() {
   if (busy || inAir() || compilerState !== 'ready' || craft.problems.length) return;
-  busy = true; refreshLaunch(); $('console').replaceChildren(); $('card').hidden = true;
-  const wasm = await compile(editor.code);
-  busy = false;
-  if (!wasm) { tab('code'); file('sketch'); refreshLaunch(); return; }
+  toWorkshop(); $('console').replaceChildren();
+  if (!editor.code.trim()) { tab('code'); file('sketch'); notice('There is no code to fly', 'The editor is empty.', ['Load the starter code', async () => { editor.code = await starter(); }]); return; }
+  busy = true; refreshLaunch();
+  const from = kind, wasm = await compile(editor.code);
+  busy = false; refreshLaunch();
+  if (from !== kind) return; // switched craft while compiling: that code belongs to the other one
+  if (!wasm) {
+    tab('code'); file('sketch');
+    const bad = [...$('console').querySelectorAll('.error')], link = bad[0]?.querySelector('button');
+    if (bad.length) notice(bad.length === 1 ? 'Your code has an error' : `Your code has ${bad.length} errors`, bad[0].textContent, link && ['Go to the line', () => link.click()]);
+    return;
+  }
   flight?.worker?.terminate();
-  recorder.clear(); recorder.dt = craft.sampleDt; recorder.setPlotNames([]); head = 0; playing = true;
+  $('hud').replaceChildren(); $('zoom').setAttribute('aria-pressed', false); recorder.clear(); recorder.dt = craft.sampleDt; recorder.setPlotNames([]); head = 0; playing = true;
   const worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
   const f = flight = { worker, craft, job, weather: { ...currentWeather() }, done: false, outcome: null, ended: false, shown: 0, simT: 0, pending: true };
   worker.onmessage = ({ data }) => receive(f, data);
   worker.onerror = (e) => abort(f, `The simulator stopped: ${e.message || 'unknown error'}`);
   worker.postMessage({ type: 'start', wasm, craft, weather: f.weather, job, hover: est.hover, seed: (Math.random() * 1e9) | 0 });
-  watch(f, 8000); // the first reply also covers loading the worker
+  watch(f, 20000); // the first reply also covers loading the worker
   mode = 'workshop'; showFlight(); view.frameFlight(); refreshLaunch();
 }
 
@@ -241,13 +261,18 @@ function toWorkshop() {
 }
 
 function finish() {
+  if (!recorder.n) { // it ended before anything was recorded
+    const o = flight.outcome; flight.ended = true; toWorkshop(); $('play').disabled = $('csv').disabled = true;
+    if (o?.result === 'failed') { say('error', o.text); notice('The flight could not start', o.text); }
+    return;
+  }
   const f = flight; playing = false; f.ended = true;
   recorder.all = true; recorder.dirty = true; $('zoom').setAttribute('aria-pressed', true);
   const s = recorder.at(recorder.end), o = f.outcome ?? { result: 'ended', text: 'Flight over' }, c = $('card');
   c.className = o.result; c.hidden = false;
   const used = s ? ` You used ${Math.max(0, (1 - s[F.soc]) * 100).toFixed(0)}% of the battery in ${recorder.end < 120 ? `${recorder.end.toFixed(0)} s` : clock(recorder.end)}.` : '';
   c.replaceChildren(el('h2', { textContent: o.result === 'success' ? 'Job done' : o.result === 'failed' ? 'Flight failed' : 'Flight over' }),
-    el('p', { textContent: `${o.text}.${used}`.replace('?.', '?') }),
+    el('p', { textContent: `${o.text}.${used}`.replace('?.', '?') }), ...(o.hint ? [el('p', { className: 'hint', textContent: o.hint })] : []),
     el('div', {}, el('button', { textContent: 'Replay', onclick: () => { c.hidden = true; head = 0; playing = true; } }), el('button', { textContent: 'Edit code', onclick: () => { c.hidden = true; tab('code'); } }), el('button', { textContent: 'Back to workshop', onclick: () => { toWorkshop(); tab('build'); } })));
 }
 
@@ -263,7 +288,6 @@ $('zoom').onclick = () => { recorder.all = !recorder.all; $('zoom').setAttribute
 $('csv').onclick = () => { const a = el('a', { href: URL.createObjectURL(new Blob([recorder.csv()], { type: 'text/csv' })), download: 'flight.csv' }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
 $('arrows').onclick = () => { view.showArrows = !view.showArrows; $('arrows').setAttribute('aria-pressed', view.showArrows); };
 addEventListener('keydown', (e) => { if (e.key === ' ' && !e.target.closest('input, select, button, .cm-editor') && flight) { e.preventDefault(); $('play').click(); } });
-document.addEventListener('visibilitychange', () => { if (document.hidden && !flight?.done) playing = false; });
 
 const metres = (v) => (Math.abs(v) >= 10000 ? `${(v / 1000).toFixed(2)} km` : `${v.toFixed(Math.abs(v) < 100 ? 1 : 0)} m`);
 function hud(s) {

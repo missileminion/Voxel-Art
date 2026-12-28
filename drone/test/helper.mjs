@@ -10,7 +10,7 @@ import { KINDS } from '../js/catalog.js';
 import { WEATHER_PRESETS as W } from '../js/world.js';
 import { Sim } from '../js/sim.js';
 import { Sketch } from '../js/sketch.js';
-import { CLANG_ARGS, SKETCH } from '../js/build-args.js';
+import { CLANG_ARGS, SKETCH, prepare } from '../js/build-args.js';
 
 const here = (p) => new URL(`../${p}`, import.meta.url);
 const text = (p) => readFile(here(p), 'utf8');
@@ -28,8 +28,11 @@ await writeFile(join(dir, 'bundle.mjs'), src);
 const { commands } = await import(pathToFileURL(join(dir, 'bundle.mjs')));
 after(() => rm(dir, { recursive: true }));
 
-const files = { 'drone.h': await text('cpp/drone.h'), 'runtime.cpp': await text('cpp/runtime.cpp') };
-export const compile = async (code) => (await commands['clang++'](CLANG_ARGS, { ...files, [SKETCH]: code }, { stderr: () => {}, stdout: () => {}, fetchProgress: () => {} }))['sketch.wasm'];
+const files = { 'drone.h': await text('cpp/drone.h'), 'Arduino.h': '#include "drone.h"\n', 'runtime.cpp': await text('cpp/runtime.cpp') };
+export const compile = async (code) => {
+  let log = ''; const sink = (b) => { if (b) log += new TextDecoder().decode(b); };
+  try { return (await commands['clang++'](CLANG_ARGS, { ...files, [SKETCH]: prepare(code) }, { stderr: sink, stdout: sink, fetchProgress: () => {} }))['sketch.wasm']; } catch (e) { throw Object.assign(new Error(log || String(e)), { log }); }
+};
 export const wasm = {};
 export const load = async (...names) => { for (const n of names) wasm[n] = await compile(await text(`cpp/${n}.cpp`)); };
 export const quad = (b) => assemble('quad', { ...KINDS.quad.start, ...b });
