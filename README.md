@@ -48,3 +48,23 @@ Tranquility Base, LOI-2 to 53.7 x 65.7 nmi, DOI to 8.5 nmi, powered descent by e
 the report's P64/P66 gates (6,878 ft/s vs 6,930), ascent to 9.0 x 45.5 nmi (report 9.4 x 45.2),
 coelliptic rendezvous, TEI, and a lifting entry (L/D 0.3) to the Pacific.
 Run `tli_fit4.py`, then `mission.py`, then `export.py`.
+
+# Dead Reckoning (`drone.html`)
+
+A sandbox for autonomous craft: snap parts together, write the flight controller in C++, launch it into simulated weather, then
+scrub through the flight recorder to see what went wrong. This first version has one vehicle (a quadcopter) and one job
+(hold position in gusts), plus free flight with adjustable weather.
+
+- `drone/js/parts.js`: parts catalogue, craft assembly (mass, balance, inertia) and the workshop estimates.
+- `drone/js/sim.js`: the physics. Each part contributes a force; the sum drives a rigid body at 1 kHz. Motors, battery sag, prop thrust and
+  torque, rotor drag, ground effect, gyroscopic torque, ground contact, sensors with noise, drift and delay.
+- `drone/js/world.js`: terrain, air density, wind and gusts.
+- `drone/cpp/`: `drone.h` (everything a sketch can call) and the example sketches. `loop()` runs at 250 Hz.
+- `drone/vendor/`: Clang for WebAssembly (25 MB, downloaded once, then cached by the browser) and the code editor. Rebuild with `tools/drone/vendor.sh`.
+
+Compiling and flying both happen in the browser, in workers; an endless loop in a sketch only ends that flight.
+Tests compile the real sketches and fly them: `node --test drone/test/*.mjs`.
+
+What is approximate: motor, battery and frame figures are typical of their class. Propeller coefficients are an estimate from pitch and
+diameter (`propCoefficients`), and rotor drag is a single assumed constant; neither is fitted to measurements yet. Not modelled: vortex ring state,
+propellers disturbing each other, and collisions with trees or buildings. Good for learning and comparing builds, not for certifying a real one.

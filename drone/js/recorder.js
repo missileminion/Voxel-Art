@@ -1,0 +1,147 @@
+// Flight recorder: stores every sample and draws stacked graphs on one shared time axis.
+import { F, STRIDE, SAMPLE_DT } from './sim.js';
+
+const S = ['#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647']; // fixed categorical order
+const deg = 180 / Math.PI;
+export const LANES = [
+  { id: 'height', name: 'Height', unit: 'm', span: 2, series: [{ n: 'true', f: 'z' }, { n: 'barometer', f: 'baro' }, { n: 'target', f: 'tz' }] },
+  { id: 'dist', name: 'Distance to target', unit: 'm', span: 2, zero: true, series: [{ n: 'distance', f: 'dist' }] },
+  { id: 'lean', name: 'Lean', unit: '°', span: 10, series: [{ n: 'roll', f: 'roll', k: deg }, { n: 'pitch', f: 'pitch', k: deg }] },
+  { id: 'motors', name: 'Motors', unit: '%', span: 10, zero: true, series: ['front L', 'front R', 'rear L', 'rear R'].map((n, i) => ({ n, f: `m${i}`, k: 100 })) },
+  { id: 'wind', name: 'Wind at the craft', unit: 'm/s', span: 2, zero: true, series: [{ n: 'speed', f: 'wind' }] },
+  { id: 'east', name: 'East position', unit: 'm', span: 2, series: [{ n: 'true', f: 'x' }, { n: 'GPS', f: 'gx' }] },
+  { id: 'north', name: 'North position', unit: 'm', span: 2, series: [{ n: 'true', f: 'y' }, { n: 'GPS', f: 'gy' }] },
+  { id: 'power', name: 'Power', unit: 'W', span: 20, zero: true, series: [{ n: 'draw', f: 'watts' }] },
+  { id: 'volts', name: 'Battery', unit: 'V', span: 1, series: [{ n: 'voltage', f: 'volts' }] },
+  { id: 'temp', name: 'Hottest motor', unit: '°C', span: 10, series: [{ n: 'temperature', f: 'temp' }] },
+  { id: 'user', name: 'Your plots', unit: '', span: 0.1, series: [] },
+];
+
+export class Recorder {
+  constructor(el, { onScrub, load, save }) {
+    this.el = el; this.save = save;
+    this.shown = new Set(load() ?? ['height', 'dist', 'lean', 'user']);
+    this.clear();
+    this.chips = el.querySelector('#chips'); this.lanes = el.querySelector('#lanes');
+    for (const l of LANES) {
+      const b = document.createElement('button'); b.textContent = l.name; b.className = 'chip'; b.setAttribute('aria-pressed', this.shown.has(l.id));
+      b.onclick = () => { this.shown.has(l.id) ? this.shown.delete(l.id) : this.shown.add(l.id); b.setAttribute('aria-pressed', this.shown.has(l.id)); this.save([...this.shown]); this.layout(); };
+      this.chips.append(b);
+    }
+    this.layout();
+    new ResizeObserver(() => { this.dirty = true; }).observe(this.lanes);
+    const at = (e) => { const b = this.plotBox(); return b && this.t0 + (e.clientX - b.left) / b.width * (this.t1 - this.t0); };
+    const inPlot = (e) => { const b = this.plotBox(); return b && this.n && e.clientX >= b.left && e.clientX <= b.right; };
+    let drag = false;
+    this.lanes.addEventListener('pointerdown', (e) => { if (!inPlot(e)) return; drag = true; this.lanes.setPointerCapture(e.pointerId); onScrub(at(e)); });
+    this.lanes.addEventListener('pointermove', (e) => { this.hover = inPlot(e) ? at(e) : null; this.dirty = true; if (drag) onScrub(at(e)); });
+    const end = () => { drag = false; };
+    this.lanes.addEventListener('pointerup', end); this.lanes.addEventListener('pointercancel', end);
+    this.lanes.addEventListener('pointerleave', () => { this.hover = null; this.dirty = true; });
+  }
+
+  clear() { this.buf = new Float32Array(STRIDE * 3000); this.n = 0; this.events = []; this.plotNames = []; this.all = false; this.dirty = true; this.t0 = 0; this.t1 = 20; }
+
+  add(data) {
+    const need = this.n * STRIDE + data.length;
+    if (need > this.buf.length) { const b = new Float32Array(Math.max(need, this.buf.length * 2)); b.set(this.buf.subarray(0, this.n * STRIDE)); this.buf = b; }
+    this.buf.set(data, this.n * STRIDE); this.n += data.length / STRIDE; this.dirty = true;
+  }
+
+  setPlotNames(names) {
+    if (names.length === this.plotNames.length) return;
+    this.plotNames = names; LANES.at(-1).series = names.map((n, i) => ({ n, f: `u${i}` })); this.layout();
+  }
+
+  get end() { return this.n ? (this.n - 1) * SAMPLE_DT : 0; }
+
+  /** Recorder row at time t, linearly interpolated (attitude is renormalised by the viewer). */
+  at(t) {
+    if (!this.n) return null;
+    const x = Math.max(0, Math.min(this.n - 1, t / SAMPLE_DT)), i = Math.floor(x), j = Math.min(i + 1, this.n - 1), k = x - i;
+    const out = new Float32Array(STRIDE), A = i * STRIDE, B = j * STRIDE, b = this.buf;
+    const flip = b[A + F.qw] * b[B + F.qw] + b[A + F.qx] * b[B + F.qx] + b[A + F.qy] * b[B + F.qy] + b[A + F.qz] * b[B + F.qz] < 0;
+    for (let c = 0; c < STRIDE; c++) { const e = flip && c >= F.qw && c <= F.qz ? -b[B + c] : b[B + c]; out[c] = b[A + c] + (e - b[A + c]) * k; }
+    out[F.crashed] = b[A + F.crashed];
+    return out;
+  }
+
+  trail(t, seconds = 25) {
+    const out = [], hi = Math.min(this.n - 1, Math.floor(t / SAMPLE_DT)), lo = Math.max(0, hi - seconds / SAMPLE_DT);
+    for (let i = hi; i >= lo; i -= 5) { const o = i * STRIDE; out.push([this.buf[o + F.x], this.buf[o + F.y], this.buf[o + F.z]]); }
+    return out;
+  }
+
+  csv() {
+    const cols = Object.keys(F).filter((c) => !/^u\d$/.test(c)), users = this.plotNames;
+    const lines = [[...cols, ...users.map((n) => `"${n.replaceAll('"', '""')}"`)].join(',')];
+    for (let i = 0; i < this.n; i++) { const o = i * STRIDE; lines.push([...cols.map((c) => +this.buf[o + F[c]].toPrecision(6)), ...users.map((_, k) => +this.buf[o + F[`u${k}`]].toPrecision(6))].join(',')); }
+    return lines.join('\n');
+  }
+
+  plotBox() { return this.rows[0]?.canvas.getBoundingClientRect(); }
+
+  layout() {
+    this.lanes.replaceChildren(); this.rows = [];
+    for (const l of LANES) {
+      if (!this.shown.has(l.id)) continue;
+      const row = document.createElement('div'); row.className = 'lane';
+      const key = document.createElement('div'); key.className = 'key';
+      const h = document.createElement('b'); h.textContent = l.unit ? `${l.name} (${l.unit})` : l.name; key.append(h);
+      const values = l.series.map((s, i) => { const d = document.createElement('div'), c = document.createElement('i'), n = document.createElement('span'), v = document.createElement('output'); c.style.background = S[i]; n.textContent = s.n; d.append(c, n, v); key.append(d); return v; });
+      if (!l.series.length) { const p = document.createElement('p'); p.textContent = 'Call plot("name", value) in your code'; key.append(p); }
+      const canvas = document.createElement('canvas'); canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', `${l.name} over time. Download the CSV for the numbers.`);
+      const wrap = document.createElement('div'); wrap.className = 'plot'; wrap.append(canvas);
+      row.append(key, wrap); this.lanes.append(row); this.rows.push({ l, canvas, values });
+    }
+    if (!this.rows.length) { const p = document.createElement('p'); p.className = 'empty'; p.textContent = 'Pick a graph above.'; this.lanes.append(p); }
+    this.dirty = true;
+  }
+
+  draw(playhead) {
+    if (!this.dirty && playhead === this.lastHead) return;
+    this.lastHead = playhead; this.dirty = false;
+    if (this.all) { this.t0 = 0; this.t1 = Math.max(this.end, 1); }
+    else if (playhead < this.t0 || playhead > this.t1 - 1) { this.t1 = Math.max(20, playhead + 1); this.t0 = this.t1 - 20; }
+    const { t0, t1 } = this, show = this.hover ?? playhead, row = this.at(show), dpr = Math.min(devicePixelRatio, 2);
+    this.rows.forEach(({ l, canvas, values }, laneNo) => {
+      l.series.forEach((s, i) => { const v = row ? row[F[s.f]] * (s.k ?? 1) : NaN; values[i].textContent = Number.isFinite(v) ? v.toFixed(Math.abs(v) >= 100 ? 0 : Math.abs(v) < 1 && l.id === 'user' ? 3 : 1) : '–'; });
+      const w = canvas.parentElement.clientWidth, h = canvas.parentElement.clientHeight;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+      const c = canvas.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, w, h);
+      const X = (t) => (t - t0) / (t1 - t0) * w;
+      c.font = '10px system-ui, sans-serif'; c.lineWidth = 1;
+      // time grid
+      const step = [1, 2, 5, 10, 20, 30, 60, 120, 300, 600].find((x) => (t1 - t0) / x <= Math.max(3, w / 90)) ?? 900;
+      c.strokeStyle = '#e6ebe9'; c.fillStyle = '#5c6b70';
+      for (let t = Math.ceil(t0 / step) * step; t <= t1; t += step) { const x = Math.round(X(t)) + 0.5; c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke(); if (laneNo === 0 && x < w - 24) c.fillText(t >= 120 ? `${Math.floor(t / 60)}:${String(Math.round(t % 60)).padStart(2, '0')}` : `${t}s`, x + 3, 10); }
+      if (this.n) {
+        const i0 = Math.max(0, Math.floor(t0 / SAMPLE_DT)), i1 = Math.min(this.n - 1, Math.ceil(t1 / SAMPLE_DT)), per = Math.max(1, Math.floor((i1 - i0) / w));
+        let lo = l.zero ? 0 : Infinity, hi = -Infinity;
+        for (const s of l.series) { const o = F[s.f], k = s.k ?? 1; for (let i = i0; i <= i1; i++) { const v = this.buf[i * STRIDE + o] * k; if (v < lo) lo = v; if (v > hi) hi = v; } }
+        if (Number.isFinite(hi) && Number.isFinite(lo)) {
+          if (hi - lo < l.span) { const mid = (hi + lo) / 2; if (l.zero) hi = lo + l.span; else { lo = mid - l.span / 2; hi = mid + l.span / 2; } }
+          const pad = (hi - lo) * 0.08; hi += pad; if (!l.zero) lo -= pad;
+          const top = laneNo ? 5 : 15, Y = (v) => h - 3 - (v - lo) / (hi - lo) * (h - 3 - top);
+          const raw = (hi - lo) / 2.2, mag = 10 ** Math.floor(Math.log10(raw)), ys = [1, 2, 5, 10].map((m) => m * mag).find((m) => m >= raw);
+          for (let v = Math.ceil(lo / ys) * ys; v <= hi; v += ys) { const y = Math.round(Y(v)) + 0.5; c.strokeStyle = '#e6ebe9'; c.beginPath(); c.moveTo(0, y); c.lineTo(w, y); c.stroke(); if (y > 20 || laneNo) { c.fillStyle = '#5c6b70'; c.fillText(+v.toPrecision(3), 3, y - 3 < 9 ? y + 10 : y - 3); } }
+          c.lineWidth = 2; c.lineJoin = 'round';
+          l.series.forEach((s, si) => {
+            const o = F[s.f], k = s.k ?? 1; c.strokeStyle = S[si]; c.beginPath(); let pen = false;
+            for (let i = i0; i <= i1; i += per) {
+              let a = Infinity, b = -Infinity;
+              for (let j = i; j < Math.min(i + per, i1 + 1); j++) { const v = this.buf[j * STRIDE + o] * k; if (v < a) a = v; if (v > b) b = v; }
+              if (a === Infinity) { pen = false; continue; }
+              const x = X(i * SAMPLE_DT); if (pen) c.lineTo(x, Y(a)); else c.moveTo(x, Y(a)); if (b !== a) c.lineTo(x, Y(b)); pen = true;
+            }
+            c.stroke();
+          });
+        }
+        c.lineWidth = 1;
+        for (const e of this.events) { if (e.kind === 'print' || e.t < t0 || e.t > t1) continue; const x = X(e.t); c.strokeStyle = e.kind === 'success' ? '#00805f' : e.kind === 'info' ? '#8a989c' : '#c4262e'; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke(); c.setLineDash([]); }
+        const px = X(playhead); c.strokeStyle = '#17282f'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(px, 0); c.lineTo(px, h); c.stroke();
+        if (this.hover != null) { c.strokeStyle = '#8a989c'; c.lineWidth = 1; const hx = X(this.hover); c.beginPath(); c.moveTo(hx, 0); c.lineTo(hx, h); c.stroke(); }
+      }
+    });
+  }
+}
