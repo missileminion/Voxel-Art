@@ -2,18 +2,22 @@
 import { EditorView, basicSetup, EditorState, keymap, indentWithTab, cpp, setDiagnostics, lintGutter, HighlightStyle, syntaxHighlighting, indentUnit, tags as t } from '../vendor/codemirror.js';
 
 const look = EditorView.theme({
-  '&': { height: '100%', fontSize: '13px', backgroundColor: '#fff' },
+  '&': { height: '100%', fontSize: '13px', backgroundColor: '#11181b', color: '#dfe8e8' },
   '.cm-scroller': { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', lineHeight: '1.5' },
-  '.cm-gutters': { backgroundColor: '#f3f6f4', color: '#6a787c', border: 'none' },
+  '.cm-gutters': { backgroundColor: '#11181b', color: '#6f8288', border: 'none' },
   '&.cm-focused': { outline: 'none' },
-  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: '#eef4f280' },
-});
+  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: '#1c272b80' },
+  '.cm-cursor': { borderLeftColor: '#f2703a' },
+  '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, ::selection': { backgroundColor: '#2b4a5c !important' },
+  '.cm-tooltip, .cm-panels': { backgroundColor: '#1c2629', color: '#e4ecec', border: '1px solid #2c393d' },
+  '.cm-tooltip-autocomplete ul li[aria-selected]': { backgroundColor: '#2b4a5c', color: '#fff' },
+}, { dark: true });
 const colors = HighlightStyle.define([
-  { tag: [t.keyword, t.controlKeyword, t.modifier], color: '#8a2f86' },
-  { tag: [t.typeName, t.standard(t.typeName), t.namespace], color: '#17648a' },
-  { tag: [t.string, t.processingInstruction], color: '#a33d12' },
-  { tag: [t.number, t.bool], color: '#0d6e56' },
-  { tag: t.comment, color: '#627277', fontStyle: 'italic' },
+  { tag: [t.keyword, t.controlKeyword, t.modifier], color: '#d99be0' },
+  { tag: [t.typeName, t.standard(t.typeName), t.namespace], color: '#7cc4ef' },
+  { tag: [t.string, t.processingInstruction], color: '#f0a37c' },
+  { tag: [t.number, t.bool], color: '#6fd6b0' },
+  { tag: t.comment, color: '#8397a0', fontStyle: 'italic' },
 ]);
 
 export class Editor {

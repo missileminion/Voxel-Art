@@ -1,9 +1,10 @@
 // Ties the workshop, compiler, simulator, 3D view and flight recorder together.
-import { CATALOG, SLOTS, DEFAULT_BUILD, assemble, estimate } from './parts.js';
+import { KINDS, count, part, partNote, ESP32 } from './catalog.js';
+import { assemble, estimate, ownInertia } from './parts.js';
 import { WEATHER_PRESETS, airDensity } from './world.js';
 import { JOBS, F } from './sim.js';
 import { View } from './view.js';
-import { Recorder } from './recorder.js';
+import { Recorder, clock } from './recorder.js';
 import { Editor, readOnly, parseLog } from './editor.js';
 
 const $ = (id) => document.getElementById(id);
@@ -15,17 +16,23 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const cpp = async (name) => { const r = await fetch(new URL(`../cpp/${name}`, import.meta.url)); if (!r.ok) throw new Error(`Missing file ${name}`); return r.text(); };
 
 // ---- State
-const build = { ...DEFAULT_BUILD, ...store.get('build') };
-for (const [slot] of SLOTS) if (!CATALOG[slot].some((p) => p.id === build[slot])) build[slot] = DEFAULT_BUILD[slot];
+const DEFAULT_JOB = { quad: 'gusts', rocket: 'dual', balloon: 'float' };
+let kind = KINDS[store.get('kind')] ? store.get('kind') : 'quad', build, job;
+function restore() { // each kind of craft keeps its own build, job and sketch
+  const k = KINDS[kind], saved = store.get(`build:${kind}`) ?? {}; build = { ...k.start };
+  for (const [slot] of k.slots) if (k.parts[slot].some((p) => p.id === saved[slot])) build[slot] = saved[slot];
+  for (const [key, , min, max] of k.sliders) if (saved[key] >= min && saved[key] <= max) build[key] = saved[key];
+  const j = store.get(`job:${kind}`); job = JOBS[j] && (JOBS[j].kind ?? kind) === kind ? j : DEFAULT_JOB[kind];
+}
+restore();
 let weather = { ...WEATHER_PRESETS.breeze, ...store.get('weather') };
-let job = JOBS[store.get('job')] ? store.get('job') : 'gusts';
 let craft, est;
 let flight = null;        // { worker, craft, job, pending, done, outcome, ... } the flight in the recorder
 let mode = 'workshop';    // or 'flight', when the view shows the recorder's playhead
 let head = 0, playing = false, speed = 1, busy = false;
 
 const view = new View($('view'));
-const recorder = new Recorder($('recorder'), { onScrub: (t) => { if (flight) { showFlight(); playing = false; head = Math.max(0, Math.min(recorder.end, t)); $('card').hidden = true; } }, load: () => store.get('lanes'), save: (v) => store.set('lanes', v) });
+const recorder = new Recorder($('recorder'), { onScrub: (t) => { if (flight) { showFlight(); playing = false; head = Math.max(0, Math.min(recorder.end, t)); $('card').hidden = true; } }, load: (k) => store.get(`lanes:${k}`), save: (k, v) => store.set(`lanes:${k}`, v) });
 
 // ---- Tabs
 function tab(name) { document.body.dataset.tab = name; document.querySelectorAll('nav button').forEach((b) => b.setAttribute('aria-selected', b.dataset.t === name)); }
@@ -40,9 +47,15 @@ function say(kind, text, where) {
 }
 
 // ---- Jobs and weather
-for (const [id, j] of Object.entries(JOBS)) $('job').append(el('option', { value: id, textContent: j.name }));
-$('job').value = job;
-$('job').onchange = () => { job = $('job').value; store.set('job', job); toWorkshop(); refreshJob(); };
+for (const [id, k] of Object.entries(KINDS)) $('kind').append(el('option', { value: id, textContent: k.name }));
+$('kind').value = kind;
+$('kind').onchange = async () => {
+  toWorkshop(); kind = $('kind').value; store.set('kind', kind); restore();
+  flight = null; recorder.setKind(kind); $('play').disabled = $('csv').disabled = true; head = 0; setSpeeds();
+  slots(); jobs(); examples(); await loadCode(); refreshJob(); view.frameCraft();
+};
+function jobs() { $('job').replaceChildren(...Object.entries(JOBS).filter(([, j]) => (j.kind ?? kind) === kind).map(([id, j]) => el('option', { value: id, textContent: j.name }))); $('job').value = job; }
+$('job').onchange = () => { job = $('job').value; store.set(`job:${kind}`, job); toWorkshop(); refreshJob(); };
 const currentWeather = () => (JOBS[job].weather ? WEATHER_PRESETS[JOBS[job].weather] : weather);
 function refreshJob() { view.setJob(JOBS[job]); $('brief').replaceChildren(el('b', { textContent: JOBS[job].name }), JOBS[job].brief); weatherPane(); refreshBuild(); }
 
@@ -50,7 +63,7 @@ const SLIDERS = [['wind', 'Wind speed at 10 m', 0, 20, 0.5, (v) => `${v} m/s`], 
   ['gust', 'Gust strength', 0, 5, 0.1, (v) => `±${(+v).toFixed(1)} m/s`], ['temp', 'Air temperature', -30, 45, 1, (v) => `${v} °C`], ['elevation', 'Site elevation', 0, 5000, 100, (v) => `${v} m`]];
 function weatherPane() {
   const locked = !!JOBS[job].weather, w = currentWeather(), pane = $('weather'); pane.replaceChildren();
-  const density = el('p', { className: 'note' }), show = () => { density.textContent = `Air density ${airDensity(w).toFixed(3)} kg/m³. Thinner air means faster propellers and more power to hover. Cold also weakens the battery.`; };
+  const density = el('p', { className: 'note' }), show = () => { density.textContent = `Air density ${airDensity(w).toFixed(3)} kg/m³. ${{ quad: 'Thinner air means faster propellers and more power to hover.', rocket: 'Thinner air means less drag, so rockets climb higher but land faster.', balloon: 'Wind grows with height, with a jet stream near 11 km.' }[kind]} Cold weakens the battery.`; };
   pane.append(el('p', { className: 'note', textContent: locked ? 'This job sets its own weather. Switch to Free flight to change it.' : 'You can change the wind during a flight.' }));
   if (!locked) pane.append(el('div', { className: 'presets' }, ...Object.values(WEATHER_PRESETS).map((p) => el('button', { textContent: p.name, onclick: () => { weather = { ...p }; changed(); weatherPane(); } }))));
   const changed = () => { store.set('weather', weather); if (flight?.job === job) flight.worker?.postMessage({ type: 'weather', weather }); refreshBuild(); };
@@ -63,27 +76,64 @@ function weatherPane() {
 }
 
 // ---- Workshop
-for (const [slot, name] of SLOTS) {
-  const set = el('fieldset', { id: `slot-${slot}` }, el('legend', { textContent: name })), box = el('div', { className: 'options' });
-  for (const p of CATALOG[slot]) {
-    const input = el('input', { type: 'radio', name: slot, value: p.id, checked: build[slot] === p.id });
-    input.onchange = () => { build[slot] = p.id; toWorkshop(); refreshBuild([slot]); };
-    box.append(el('label', { className: 'opt' }, input, el('span', { textContent: p.name }), el('small', { textContent: `${p.note} · ${Math.round(p.mass * 1000)} g` })));
+// Each slot folds away to one line. Long lists get filters.
+function slots() {
+  const k = KINDS[kind]; $('slots').replaceChildren(); $('sliders').replaceChildren();
+  for (const [slot, name] of k.slots) {
+    const chosen = el('span', { className: 'chosen' }), box = el('div', { className: 'options' });
+    const d = el('details', { id: `slot-${slot}`, name: 'slots' }, el('summary', {}, el('b', { textContent: name }), chosen));
+    const show = () => { const p = part(kind, slot, build[slot]); chosen.textContent = p.name; };
+    const list = (parts) => box.replaceChildren(...parts.map((p) => {
+      const input = el('input', { type: 'radio', name: slot, value: p.id, checked: build[slot] === p.id });
+      input.onchange = () => { build[slot] = p.id; show(); toWorkshop(); refreshBuild([slot]); };
+      return el('label', { className: 'opt' }, input, el('span', { textContent: slot === 'srm' ? `${p.name} · ${p.maker}` : p.name }), el('small', { textContent: `${partNote(p)}${p.est ? ' · typical' : ''}` }));
+    }));
+    if (slot === 'srm') d.append(motorFilters(k.parts.srm, list)); else list(k.parts[slot]);
+    d.append(box); show(); $('slots').append(d);
   }
-  set.append(box); $('slots').append(set);
+  $('slots').append(el('p', { className: 'fixed' }, el('b', { textContent: 'Flight computer' }), el('span', { textContent: `${ESP32.name} · ${ESP32.mass * 1000} g · ${ESP32.watts} W` })));
+  for (const [key, name, min, max, step, fmt] of k.sliders) {
+    const out = el('output', { textContent: fmt(build[key]) }), input = el('input', { type: 'range', min, max, step, value: build[key] });
+    input.oninput = () => { build[key] = +input.value; out.textContent = fmt(+input.value); toWorkshop(); refreshBuild(); };
+    $('sliders').append(el('label', { className: 'slider' }, name, out, input));
+  }
 }
-$('bx').value = build.batteryX * 1000;
-$('bx').oninput = () => { build.batteryX = $('bx').value / 1000; toWorkshop(); refreshBuild(); };
+
+let refit = () => {}, fitKey = '';
+function motorFilters(all, list) {
+  const pick = (label, opts) => { const x = el('select', { ariaLabel: label }); x.append(...opts.map(([v, t]) => el('option', { value: v, textContent: t }))); return x; };
+  const cls = pick('Class', [['', 'All classes'], ['L1', 'Level 1 (H, I)'], ['L2', 'Level 2 (J, K, L)'], ...'HIJKL'].map((c) => (Array.isArray(c) ? c : [c, `${c} motors`])));
+  const maker = pick('Maker', [['', 'All makers'], ...[...new Set(all.map((m) => m.maker))].sort().map((m) => [m, m])]);
+  const fits = el('input', { type: 'checkbox', checked: true }), found = el('small', { role: 'status' });
+  const run = () => {
+    const bore = part(kind, 'body', build.body).bore - 0.002, room = build.length * 0.62;
+    const hits = all.filter((m) => (!cls.value || (cls.value[1] ? `L${m.level}` === cls.value : m.cls === cls.value)) && (!maker.value || m.maker === maker.value) && (!fits.checked || (m.dia <= bore && m.len <= room))).sort((a, b) => a.impulse - b.impulse);
+    found.textContent = `${hits.length} of ${all.length} motors, smallest first`; list(hits);
+  };
+  cls.onchange = maker.onchange = fits.onchange = run; refit = run; run();
+  return el('div', { className: 'filters' }, cls, maker, el('label', {}, fits, ' Fits this body'), found);
+}
+
+/** What each part weighs, and how much it adds to the craft's resistance to turning. */
+function massTable() {
+  const names = Object.fromEntries(KINDS[kind].slots), rows = new Map();
+  for (const p of craft.parts) {
+    const name = p.slot === 'esp32' ? 'ESP32 and wiring' : names[p.slot] ?? p.slot, r = rows.get(name) ?? [0, 0, 0, 0], own = ownInertia(p), [x, y, z] = p.pos.map((v, i) => v - craft.com[i]);
+    r[0] += p.mass; if (!p.tethered) [y * y + z * z, x * x + z * z, x * x + y * y].forEach((d, i) => { r[i + 1] += own[i] + p.mass * d; });
+    rows.set(name, r);
+  }
+  const num = (v) => (v >= 100 ? v.toFixed(0) : v >= 1 ? v.toFixed(1) : v.toFixed(2)), row = (tag, cells) => el('tr', {}, ...cells.map((c, i) => el(i && tag === 'td' ? 'td' : 'th', { textContent: c })));
+  const line = ([m, ...I]) => [num(m * 1000), ...I.map((i) => (i ? num(i * 1e4) : '–'))];
+  $('mass').replaceChildren(el('thead', {}, row('th', ['Part', 'g', 'Ix', 'Iy', 'Iz'])), el('tbody', {}, ...[...rows].sort((a, b) => b[1][0] - a[1][0]).map(([n, r]) => row('td', [n, ...line(r)]))), el('tfoot', {}, row('td', ['Total', ...line([craft.mass, ...craft.I])])));
+}
 
 function refreshBuild(changed = []) {
-  craft = assemble(build); est = estimate(craft, airDensity(currentWeather())); store.set('build', build);
-  if (mode === 'workshop') { view.setCraft(craft, changed); }
-  const mm = Math.round(est.comX * 1000), stat = (k, v) => [el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))];
-  $('stats').replaceChildren(...stat('Weight', `${est.mass.toFixed(2)} kg`), ...stat('Hover throttle', est.canFly ? `${Math.round(est.hover * 100)}%` : '–'), ...stat('Lift / weight', `${est.twr.toFixed(1)}×`),
-    ...stat('Hover power', est.canFly ? `${Math.round(est.power)} W` : '–'), ...stat('Hover time', est.canFly ? `${Math.round(est.minutes)} min` : '–'), ...stat('Balance', Math.abs(mm) < 2 ? 'centred' : `${Math.abs(mm)} mm ${mm > 0 ? 'nose' : 'tail'}-heavy`));
-  $('warn').textContent = craft.problems[0] ?? (!est.canFly ? 'This build cannot lift itself in this air.' : est.twr < 1.6 ? 'Very little spare lift: it will struggle to climb and steer in wind.' : '');
-  $('bxOut').textContent = build.batteryX ? `${Math.abs(Math.round(build.batteryX * 1000))} mm ${build.batteryX > 0 ? 'forward' : 'back'}` : 'centred';
-  refreshLaunch();
+  craft = assemble(kind, build); est = estimate(craft, currentWeather()); store.set(`build:${kind}`, build);
+  if (mode === 'workshop') view.setCraft(craft, changed);
+  $('stats').replaceChildren(...est.stats.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
+  $('warn').textContent = craft.problems[0] ?? est.warn ?? '';
+  massTable(); refreshLaunch();
+  if (kind === 'rocket' && fitKey !== build.body + build.length) { fitKey = build.body + build.length; refit(); }
 }
 
 // Click a part in the 3D view to find it in the list
@@ -91,13 +141,21 @@ let down = null;
 view.renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
 view.renderer.domElement.addEventListener('pointerup', (e) => {
   if (mode !== 'workshop' || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
-  const slot = view.pick(e); if (!slot) return;
-  tab('build'); const s = $(`slot-${slot}`); s.scrollIntoView({ block: 'center', behavior: view.still ? 'auto' : 'smooth' }); s.classList.add('flash'); setTimeout(() => s.classList.remove('flash'), 900);
+  const slot = view.pick(e), s = $(`slot-${slot}`); if (!s) return;
+  tab('build'); s.open = true; s.scrollIntoView({ block: 'center', behavior: view.still ? 'auto' : 'smooth' }); s.classList.add('flash'); setTimeout(() => s.classList.remove('flash'), 900);
 });
 
 // ---- Code
-const [header, starter] = await Promise.all([cpp('drone.h'), cpp('hover.cpp')]);
-const editor = new Editor($('editor'), { code: store.get('code') ?? starter, onChange: (c) => store.set('code', c), onRun: launch });
+const EXAMPLES = {
+  quad: [['hover', 'First hover'], ['blank', 'Blank'], ['hold', 'Position hold (spoiler)']],
+  rocket: [['ballistic', 'First launch'], ['blank', 'Blank'], ['deploy', 'Dual deploy (spoiler)'], ['rollhold', 'Dual deploy with fin steering (spoiler)']],
+  balloon: [['ride', 'First balloon'], ['blank', 'Blank'], ['float', 'Float and cut away (spoiler)']],
+};
+const starter = () => cpp(`${EXAMPLES[kind][0][0]}.cpp`), savedCode = () => store.get(`code:${kind}`) ?? (kind === 'quad' ? store.get('code') : null);
+const [header, first] = await Promise.all([cpp('drone.h'), savedCode() ?? starter()]);
+const editor = new Editor($('editor'), { code: first, onChange: (c) => store.set(`code:${kind}`, c), onRun: launch });
+async function loadCode() { const k = kind, code = savedCode() ?? await starter(); if (k === kind) { editor.code = code; editor.mark([]); } }
+function examples() { $('examples').replaceChildren(el('option', { value: '', textContent: 'Load an example…' }), ...EXAMPLES[kind].map(([value, textContent]) => el('option', { value, textContent }))); }
 readOnly($('header'), header);
 function file(which) { const h = which === 'header'; $('editor').hidden = h; $('header').hidden = !h; $('fSketch').setAttribute('aria-pressed', !h); $('fHeader').setAttribute('aria-pressed', h); }
 $('fSketch').onclick = () => file('sketch'); $('fHeader').onclick = () => file('header');
@@ -144,7 +202,7 @@ async function launch() {
   busy = false;
   if (!wasm) { tab('code'); file('sketch'); refreshLaunch(); return; }
   flight?.worker?.terminate();
-  recorder.clear(); recorder.setPlotNames([]); head = 0; playing = true;
+  recorder.clear(); recorder.dt = craft.sampleDt; recorder.setPlotNames([]); head = 0; playing = true;
   const worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
   const f = flight = { worker, craft, job, weather: { ...currentWeather() }, done: false, outcome: null, ended: false, shown: 0, simT: 0, pending: true };
   worker.onmessage = ({ data }) => receive(f, data);
@@ -172,7 +230,7 @@ function stop() { const f = flight; clearTimeout(f.timer); f.worker?.terminate()
 
 function showFlight() {
   if (mode === 'flight') return;
-  mode = 'flight'; view.setCraft(flight.craft); view.setJob(JOBS[flight.job]); $('hud').hidden = $('arrows').hidden = false; $('brief').hidden = true;
+  mode = 'flight'; view.setCraft(flight.craft); view.setJob(JOBS[flight.job]); $('hud').hidden = $('arrows').hidden = false; $('brief').hidden = true; view.railTilt = null;
   $('play').disabled = false; $('csv').disabled = false;
 }
 function toWorkshop() {
@@ -187,7 +245,7 @@ function finish() {
   recorder.all = true; recorder.dirty = true; $('zoom').setAttribute('aria-pressed', true);
   const s = recorder.at(recorder.end), o = f.outcome ?? { result: 'ended', text: 'Flight over' }, c = $('card');
   c.className = o.result; c.hidden = false;
-  const used = s ? ` You used ${Math.max(0, (1 - s[F.soc]) * 100).toFixed(0)}% of the battery in ${recorder.end.toFixed(0)} s.` : '';
+  const used = s ? ` You used ${Math.max(0, (1 - s[F.soc]) * 100).toFixed(0)}% of the battery in ${recorder.end < 120 ? `${recorder.end.toFixed(0)} s` : clock(recorder.end)}.` : '';
   c.replaceChildren(el('h2', { textContent: o.result === 'success' ? 'Job done' : o.result === 'failed' ? 'Flight failed' : 'Flight over' }),
     el('p', { textContent: `${o.text}.${used}`.replace('?.', '?') }),
     el('div', {}, el('button', { textContent: 'Replay', onclick: () => { c.hidden = true; head = 0; playing = true; } }), el('button', { textContent: 'Edit code', onclick: () => { c.hidden = true; tab('code'); } }), el('button', { textContent: 'Back to workshop', onclick: () => { toWorkshop(); tab('build'); } })));
@@ -195,27 +253,37 @@ function finish() {
 
 // ---- Transport
 $('play').onclick = () => { if (!flight) return; showFlight(); if (!playing && flight.done && head >= recorder.end - 0.02) head = 0; playing = !playing; $('card').hidden = true; };
-for (const s of [0.25, 1, 2, 8, 30]) $('speeds').append(el('button', { textContent: `${s === 0.25 ? '¼' : s}×`, onclick: () => { speed = s; speeds(); } }));
-const speeds = () => [0.25, 1, 2, 8, 30].forEach((s, i) => $('speeds').children[i].setAttribute('aria-pressed', s === speed)); speeds();
-$('zoom').onclick = () => { recorder.all = !recorder.all; $('zoom').setAttribute('aria-pressed', recorder.all); recorder.dirty = true; if (!recorder.all) { recorder.t1 = Math.max(20, head + 10); recorder.t0 = recorder.t1 - 20; } };
+const SPEEDS = { quad: [0.25, 1, 2, 8, 30], rocket: [0.1, 0.25, 1, 4, 15], balloon: [1, 10, 30, 100, 300] };
+function setSpeeds() {
+  if (!SPEEDS[kind].includes(speed)) speed = kind === 'balloon' ? 30 : 1;
+  $('speeds').replaceChildren(...SPEEDS[kind].map((s) => { const b = el('button', { textContent: `${s === 0.25 ? '¼' : s}×`, onclick: () => { speed = s; setSpeeds(); $('speeds').children[SPEEDS[kind].indexOf(s)].focus(); } }); b.setAttribute('aria-pressed', s === speed); return b; }));
+}
+setSpeeds();
+$('zoom').onclick = () => { recorder.all = !recorder.all; $('zoom').setAttribute('aria-pressed', recorder.all); recorder.dirty = true; if (!recorder.all) { recorder.t1 = Math.max(recorder.window, head + recorder.window / 2); recorder.t0 = recorder.t1 - recorder.window; } };
 $('csv').onclick = () => { const a = el('a', { href: URL.createObjectURL(new Blob([recorder.csv()], { type: 'text/csv' })), download: 'flight.csv' }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
 $('arrows').onclick = () => { view.showArrows = !view.showArrows; $('arrows').setAttribute('aria-pressed', view.showArrows); };
 addEventListener('keydown', (e) => { if (e.key === ' ' && !e.target.closest('input, select, button, .cm-editor') && flight) { e.preventDefault(); $('play').click(); } });
 document.addEventListener('visibilitychange', () => { if (document.hidden && !flight?.done) playing = false; });
 
+const metres = (v) => (Math.abs(v) >= 10000 ? `${(v / 1000).toFixed(2)} km` : `${v.toFixed(Math.abs(v) < 100 ? 1 : 0)} m`);
 function hud(s) {
-  const j = JOBS[flight.job], rows = [['Height', `${s[F.z].toFixed(1)} m`], ['Speed', `${Math.hypot(s[F.vx], s[F.vy], s[F.vz]).toFixed(1)} m/s`], ['Wind', `${s[F.wind].toFixed(1)} m/s`], ['Battery', `${Math.max(0, s[F.soc] * 100).toFixed(0)}%`]];
-  if (j.radius) rows.splice(1, 0, ['To target', `${s[F.dist].toFixed(1)} m`]);
+  const j = JOBS[flight.job], goal = j.radius || j.band, speedNow = Math.hypot(s[F.vx], s[F.vy], s[F.vz]), rows = [['Height', metres(s[F.z])]];
+  if (j.radius) rows.push(['To target', metres(s[F.dist])]);
+  if (kind === 'rocket') rows.push(['Speed', s[F.mach] > 0.8 ? `Mach ${s[F.mach].toFixed(2)}` : `${speedNow.toFixed(0)} m/s`], ['Load', `${s[F.accel].toFixed(1)} g`], ['From pad', metres(Math.hypot(s[F.x], s[F.y]))]);
+  else if (kind === 'balloon') rows.push(['Climb', `${s[F.vz].toFixed(1)} m/s`], ['Balloon', s[F.balloon] ? `${s[F.balloon].toFixed(1)} m wide` : 'gone'], ['Outside', `${(s[F.rho] / 1.225 * 100).toFixed(0)}% air`], ['From pad', metres(Math.hypot(s[F.x], s[F.y]))]);
+  else rows.push(['Speed', `${speedNow.toFixed(1)} m/s`]);
+  rows.push(['Wind', `${s[F.wind].toFixed(1)} m/s`], ['Battery', `${Math.max(0, s[F.soc] * 100).toFixed(0)}%`]);
   const h = $('hud');
-  if (h.childElementCount !== (j.radius ? 2 : 1)) { h.replaceChildren(el('dl')); if (j.radius) h.append(el('label', { id: 'hold' }, el('span'), el('progress', { max: j.hold }))); }
-  const dl = h.firstChild; if (dl.childElementCount !== rows.length * 2) dl.replaceChildren(...rows.flatMap(([k]) => [el('dt', { textContent: k }), el('dd')]));
-  rows.forEach(([, v], i) => { dl.children[i * 2 + 1].textContent = v; });
-  if (j.radius) { h.lastChild.firstChild.textContent = `In the ring: ${s[F.hold].toFixed(1)} of ${j.hold} s`; h.lastChild.lastChild.value = s[F.hold]; }
+  if (h.childElementCount !== (goal ? 2 : 1)) { h.replaceChildren(el('dl')); if (goal) h.append(el('label', { id: 'hold' }, el('span'), el('progress', { max: j.hold }))); }
+  const dl = h.firstChild; if (dl.childElementCount !== rows.length * 2) dl.replaceChildren(...rows.flatMap(() => [el('dt'), el('dd')]));
+  rows.forEach(([k, v], i) => { dl.children[i * 2].textContent = k; dl.children[i * 2 + 1].textContent = v; });
+  if (goal) { const t = Math.min(s[F.hold], j.hold); h.lastChild.firstChild.textContent = `In the ${j.radius ? 'ring' : 'band'}: ${t.toFixed(j.radius ? 1 : 0)} of ${j.hold} s`; h.lastChild.lastChild.max = j.hold; h.lastChild.lastChild.value = t; }
 }
 
 const windVector = () => { const w = currentWeather(), a = w.from * Math.PI / 180; return [-Math.sin(a) * w.wind, -Math.cos(a) * w.wind, 0]; };
 view.still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-refreshJob(); view.frameCraft();
+$('count').textContent = `${count} parts`;
+recorder.setKind(kind); slots(); jobs(); examples(); refreshJob(); view.frameCraft();
 
 let before = performance.now();
 function frame(now) {
@@ -226,12 +294,12 @@ function frame(now) {
       if (!flight.done && !flight.pending && recorder.end - head < 0.25 * speed) { flight.pending = true; watch(flight, 4000); flight.worker.postMessage({ type: 'advance', until: head + 0.4 * speed }); }
       if (flight.done && head >= recorder.end) { if (!flight.ended) finish(); else playing = false; }
     }
-    while (flight.shown < recorder.events.length && recorder.events[flight.shown].t <= head + 0.05) { const e = recorder.events[flight.shown++]; say(e.kind, `${e.t.toFixed(1)}s  ${e.text}`); }
+    while (flight.shown < recorder.events.length && recorder.events[flight.shown].t <= head + 0.05) { const e = recorder.events[flight.shown++]; say(e.kind, `${e.t < 600 ? `${e.t.toFixed(1)}s` : clock(e.t)}  ${e.text}`); }
   }
   const s = mode === 'flight' ? recorder.at(head) : null;
   if (s) hud(s);
-  $('play').textContent = playing ? 'Pause' : 'Play'; $('clock').textContent = `${head.toFixed(1)} s${inAir() && playing ? ' · live' : ''}`;
-  view.render(s, dt * (mode === 'flight' ? (playing ? speed : 0) : 1), windVector(), s ? recorder.trail(head) : null);
+  $('play').textContent = playing ? 'Pause' : 'Play'; $('clock').textContent = `${head < 600 ? `${head.toFixed(1)} s` : clock(head)}${inAir() && playing ? ' · live' : ''}`;
+  view.render(s, dt * (mode === 'flight' ? (playing ? speed : 0) : 1), windVector(), s ? recorder.trail(head, kind === 'balloon' ? 900 : 25) : null, s && kind === 'rocket' ? recorder.smoke(head) : []);
   recorder.draw(head);
   requestAnimationFrame(frame);
 }

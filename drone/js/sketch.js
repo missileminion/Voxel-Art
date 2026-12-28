@@ -13,12 +13,14 @@ export class Sketch {
       () => sim.sens.baro, () => sim.sens.heading,
       () => sim.sens.gpsP[0], () => sim.sens.gpsP[1], () => sim.sens.gpsP[2],
       () => sim.sens.gpsV[0], () => sim.sens.gpsV[1], () => sim.sens.gpsV[2], () => sim.sens.gpsCount,
-      () => sim.sens.volts, () => sim.sens.amps, () => sim.t, () => hoverThrottle, () => sim.craft.mass,
+      () => sim.sens.volts, () => sim.sens.amps, () => sim.t, () => hoverThrottle, () => sim.mass,
       () => T[0], () => T[1], () => T[2],
+      () => sim.sens.pressure, () => sim.sens.temp, () => sim.sens.over,
     ];
     const env = {
       sense: (id) => read[id]?.() ?? 0,
       motor: (i, v) => sim.setMotor(i, v),
+      actuate: (kind, i, v) => sim.actuate(kind, i, v),
       plot: (p, n, v) => sim.plot(text(p, n), v),
       print: (p, n) => print(text(p, n)),
     };
