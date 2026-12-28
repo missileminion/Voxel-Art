@@ -2,7 +2,8 @@
 // Body axes: x forward, y left, z up. SI units throughout.
 //
 // Motor, battery and frame numbers are representative of their class, not one manufacturer's datasheet.
-// Propeller coefficients come from propCoefficients() below.
+// Propeller data is measured where `test` is set: UIUC Propeller Data Site, m-selig.ae.illinois.edu/props (volumes 1 and 2),
+// static CT and CP near hover speed and the advance ratio J0 where thrust reaches zero.
 
 const INCH = 0.0254;
 const RPM = Math.PI / 30;
@@ -19,9 +20,9 @@ export const CATALOG = {
     { id: 'm370', name: '4010 · 370 Kv', note: 'Slow and strong, for big props', mass: 0.105, kv: 370, R: 0.16, I0: 0.4, Imax: 22, radius: 0.023, height: 0.022 },
   ],
   prop: [
-    { id: 'p5', name: '5 × 4.5', D: 5, pitch: 4.5, mass: 0.004 },
-    { id: 'p8', name: '8 × 4.5', D: 8, pitch: 4.5, mass: 0.008 },
-    { id: 'p10', name: '10 × 4.7', D: 10, pitch: 4.7, mass: 0.012 },
+    { id: 'p5', name: '5 × 4.9', D: 5, pitch: 4.92, mass: 0.004, test: { Ct0: 0.135, Cp0: 0.104, J0: 0.91 } },
+    { id: 'p8', name: '8 × 4', D: 8, pitch: 4, mass: 0.008, test: { Ct0: 0.0955, Cp0: 0.04, J0: 0.67 } },
+    { id: 'p10', name: '10 × 4.7', D: 10, pitch: 4.7, mass: 0.012, test: { Ct0: 0.118, Cp0: 0.0475, J0: 0.655 } },
     { id: 'p15', name: '15 × 5', D: 15, pitch: 5, mass: 0.026 },
   ].map((p) => ({ ...p, note: `${p.D}" across`, D: p.D * INCH, pitch: p.pitch * INCH })),
   battery: [
@@ -44,9 +45,10 @@ export const DEFAULT_BUILD = { frame: 'f10', motor: 'm920', prop: 'p10', battery
 
 export const part = (slot, id) => CATALOG[slot].find((p) => p.id === id) ?? CATALOG[slot][0];
 
-/** Static thrust/power coefficients (T = Ct rho n^2 D^4, P = Cp rho n^3 D^5) from pitch ratio.
- *  An engineering estimate for thin two-blade props: Cp follows from Ct at a hover figure of merit of 0.6. */
+/** Static thrust/power coefficients (T = Ct rho n^2 D^4, P = Cp rho n^3 D^5).
+ *  Without test data, falls back to an estimate from pitch ratio for thin two-blade props: Cp follows from Ct at a hover figure of merit of 0.6. */
 export function propCoefficients(prop) {
+  if (prop.test) return prop.test;
   const pr = prop.pitch / prop.D;
   const Ct0 = 0.06 + 0.1 * Math.min(pr, 0.7);
   const Cp0 = (Ct0 ** 1.5 * Math.sqrt(2 / Math.PI)) / 0.6;
@@ -104,6 +106,10 @@ export function assemble(build) {
   if (prop.D * 1.04 > span) problems.push(`${prop.name} propellers would hit each other on the ${frame.name} frame.`);
   return { build: { ...build }, parts, mass, com, I, feet, legH, battery, sensors, frame, motor, prop, problems };
 }
+
+/** How thrust and power change with x = J/J0, as fractions of their static values. Shape matched to the 10 x 4.7 tunnel data. */
+export const thrustCurve = (x) => (1 - x) * (1 + 0.45 * x);
+export const powerCurve = (x) => (x > 0 ? Math.max(0.1, 1 - 0.6 * x * x) : 1 - 0.2 * x);
 
 /** Steady state of one motor+prop at a given voltage, standing air. */
 export function motorSteady(rotor, volts, rho) {

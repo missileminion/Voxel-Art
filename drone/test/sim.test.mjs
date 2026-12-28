@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gunzipSync } from 'node:zlib';
-import { assemble, estimate, DEFAULT_BUILD, CATALOG } from '../js/parts.js';
+import { assemble, estimate, DEFAULT_BUILD, part, propCoefficients, thrustCurve, powerCurve } from '../js/parts.js';
 import { airDensity, WEATHER_PRESETS as W } from '../js/world.js';
 import { Sim, G, F, LOOP_DT } from '../js/sim.js';
 import { Sketch } from '../js/sketch.js';
@@ -46,6 +46,16 @@ async function fly(sketch, { build = {}, weather = W.calm, job = 'free', seconds
 test('air density matches the standard atmosphere', () => {
   assert.ok(Math.abs(airDensity({ temp: 15, elevation: 0 }) - 1.225) < 0.001);
   assert.ok(Math.abs(airDensity({ temp: 2, elevation: 2000 }) - 1.0066) < 0.002);
+});
+
+test('10 x 4.7 propeller follows the UIUC wind tunnel data', () => {
+  const { Ct0, Cp0, J0 } = propCoefficients(part('prop', 'p10'));
+  // J, CT, CP from apcsf_10x4.7_rd0839 and rd0840 (about 6020 rpm; static CT there is 0.128, so compare shapes)
+  for (const [J, CT, CP] of [[0.095, 0.1171, 0.0511], [0.24, 0.0932, 0.0469], [0.38, 0.0685, 0.0416], [0.48, 0.0471, 0.0351], [0.601, 0.016, 0.0254]]) {
+    assert.ok(Math.abs(thrustCurve(J / J0) - CT / 0.128) < 0.04, `CT at J=${J}`);
+    assert.ok(Math.abs(powerCurve(J / J0) - CP / 0.052) < 0.06, `CP at J=${J}`);
+  }
+  assert.ok(Math.abs(Ct0 / 0.1177 - 1) < 0.02 && Math.abs(Cp0 / 0.0474 - 1) < 0.02); // static, 4319 rpm
 });
 
 test('a dropped craft falls at g, less a little drag', () => {
@@ -113,5 +123,5 @@ test('report: every sensible build', async () => {
     table.push({ build: [frame, motor, prop, battery].join(' '), kg: +r.est.mass.toFixed(2), hover: +r.est.hover.toFixed(2), W: Math.round(r.est.power), twr: +r.est.twr.toFixed(2), min: +r.est.minutes.toFixed(1), Tmax: Math.round(Math.max(...r.rows.map((x) => x[F.temp]))), gustMax: +Math.max(...r.rows.map((x) => x[F.wind])).toFixed(1), tilt: Math.round(57.3 * Math.max(...r.rows.map((x) => Math.hypot(x[F.roll], x[F.pitch])))), result: r.sim.outcome?.text });
   }
   console.table(table);
-  assert.equal(CATALOG.frame.length, 3);
+  assert.ok(table.every((r) => r.result.startsWith('Held')));
 });

@@ -1,7 +1,7 @@
 // Rigid-body simulator. Every step it asks each part for its force, sums forces and torques, and integrates.
 // Pure logic with no browser APIs, so it runs in a worker and under Node for the tests.
 import { terrain, airDensity, Wind, rng, SEA_LEVEL } from './world.js';
-import { AVIONICS_W } from './parts.js';
+import { AVIONICS_W, thrustCurve, powerCurve } from './parts.js';
 
 export const G = 9.80665;
 export const PHYS_DT = 0.001;     // 1 kHz physics
@@ -133,14 +133,15 @@ export class Sim {
       let T = 0, Q = 0;
       if (n > 1) {
         const J = Math.max(-0.4, Math.min(1.3 * r.J0, a[2] / (n * r.D))), x = J / r.J0;
-        T = r.Ct0 * (1 - x) * rho * n * n * r.D ** 4;
-        Q = r.Cp0 * (x > 0 ? Math.max(0.1, 1 - 0.6 * x * x) : 1 - 0.2 * x) * rho * n * n * r.D ** 5 / (2 * Math.PI);
+        T = r.Ct0 * thrustCurve(x) * rho * n * n * r.D ** 4;
+        Q = r.Cp0 * powerCurve(x) * rho * n * n * r.D ** 5 / (2 * Math.PI);
         // Ground effect (Cheeseman & Bennett), only when level and close to the ground.
         const h = p[2] + R[6] * r.r[0] + R[7] * r.r[1] + R[8] * r.r[2] - ground;
         if (R[8] > 0.8 && h < 2 * r.D) T *= 1 / (1 - Math.min(0.3, (r.D / 8 / Math.max(h, 0.05)) ** 2));
       }
       // Blade flapping and induced drag, lumped as a sideways force proportional to thrust and airspeed.
-      const k = -0.025 * Math.max(T, 0);
+      // 0.03 s/m puts the total in the 0.24-0.54 1/s measured on a real quadcopter by Faessler et al., arXiv:1712.02402.
+      const k = -0.03 * Math.max(T, 0);
       apply(r.r, k * a[0], k * a[1], T);
       const I = this.im[i];
       const em = I * r.Kt;

@@ -65,6 +65,7 @@ scrub through the flight recorder to see what went wrong. This first version has
 Compiling and flying both happen in the browser, in workers; an endless loop in a sketch only ends that flight.
 Tests compile the real sketches and fly them: `node --test drone/test/*.mjs`.
 
-What is approximate: motor, battery and frame figures are typical of their class. Propeller coefficients are an estimate from pitch and
-diameter (`propCoefficients`), and rotor drag is a single assumed constant; neither is fitted to measurements yet. Not modelled: vortex ring state,
+What is approximate: motor, battery and frame figures are typical of their class. The 5, 8 and 10 inch
+propellers use wind tunnel data from the UIUC Propeller Data Site; the 15 inch one is an estimate from its pitch and diameter. Rotor drag is one constant,
+set within the range measured in arXiv:1712.02402. Not modelled: vortex ring state,
 propellers disturbing each other, and collisions with trees or buildings. Good for learning and comparing builds, not for certifying a real one.
