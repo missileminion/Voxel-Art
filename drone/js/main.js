@@ -2,7 +2,10 @@
 import { KINDS, count, part, partNote, ESP32 } from './catalog.js';
 import { assemble, estimate, ownInertia } from './parts.js';
 import { WEATHER_PRESETS, airDensity } from './world.js';
-import { JOBS, F } from './sim.js';
+import { JOBS, F, suits } from './sim.js';
+import { Builder, label } from './builder.js';
+import { PROJECTS } from './projects.js';
+import { cleanDesign, LIB } from './custom.js';
 import { View } from './view.js';
 import { Recorder, clock } from './recorder.js';
 import { Editor, readOnly, parseLog } from './editor.js';
@@ -16,13 +19,14 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const cpp = async (name) => { const r = await fetch(new URL(`../cpp/${name}`, import.meta.url)); if (!r.ok) throw new Error(`Missing file ${name}`); return r.text(); };
 
 // ---- State
-const DEFAULT_JOB = { quad: 'gusts', rocket: 'dual', balloon: 'float' };
-let kind = KINDS[store.get('kind')] ? store.get('kind') : 'quad', build, job;
+const DEFAULT_JOB = { quad: 'gusts', rocket: 'dual', balloon: 'float', custom: 'free' }, NAMES = { ...Object.fromEntries(Object.entries(KINDS).map(([k, v]) => [k, v.name])), custom: 'Your own design' };
+let kind = NAMES[store.get('kind')] ? store.get('kind') : 'quad', build, job;
 function restore() { // each kind of craft keeps its own build, job and sketch
-  const k = KINDS[kind], saved = store.get(`build:${kind}`) ?? {}; build = { ...k.start };
+  const saved = store.get(`build:${kind}`) ?? {}, j = store.get(`job:${kind}`); job = JOBS[j] && suits(JOBS[j], kind) ? j : DEFAULT_JOB[kind];
+  if (kind === 'custom') { if (!saved.items) { store.set('base', 'plane'); job = PROJECTS.plane.job; } build = cleanDesign(saved.items ? saved : PROJECTS.plane.design); return; }
+  const k = KINDS[kind]; build = { ...k.start };
   for (const [slot] of k.slots) if (k.parts[slot].some((p) => p.id === saved[slot])) build[slot] = saved[slot];
   for (const [key, , min, max] of k.sliders) if (saved[key] >= min && saved[key] <= max) build[key] = saved[key];
-  const j = store.get(`job:${kind}`); job = JOBS[j] && (JOBS[j].kind ?? kind) === kind ? j : DEFAULT_JOB[kind];
 }
 restore();
 let weather = { ...WEATHER_PRESETS.breeze, ...store.get('weather') };
@@ -47,29 +51,30 @@ function say(kind, text, where) {
 }
 
 // ---- Jobs and weather
-for (const [id, k] of Object.entries(KINDS)) $('kind').append(el('option', { value: id, textContent: k.name }));
+for (const [id, name] of Object.entries(NAMES)) $('kind').append(el('option', { value: id, textContent: name }));
 $('kind').value = kind;
 $('kind').onchange = async () => {
   toWorkshop(); kind = $('kind').value; store.set('kind', kind); restore();
-  flight = null; $('console').replaceChildren(); recorder.setKind(kind); $('play').disabled = $('csv').disabled = true; head = 0; setSpeeds();
-  slots(); jobs(); examples(); await loadCode(); refreshJob(); view.frameCraft();
+  flight = null; $('console').replaceChildren(); $('play').disabled = $('csv').disabled = true; head = 0; setSpeeds();
+  slots(); craft = assemble(kind, build); recorder.setKind(kind, craft); jobs(); examples(); await loadCode(); if (kind === 'custom') projectBar(); refreshJob(); view.frameCraft();
 };
-function jobs() { $('job').replaceChildren(...Object.entries(JOBS).filter(([, j]) => (j.kind ?? kind) === kind).map(([id, j]) => el('option', { value: id, textContent: j.name }))); $('job').value = job; }
+function jobs() { $('job').replaceChildren(...Object.entries(JOBS).filter(([, j]) => suits(j, kind)).map(([id, j]) => el('option', { value: id, textContent: j.name }))); $('job').value = job; }
 $('job').onchange = () => { job = $('job').value; store.set(`job:${kind}`, job); toWorkshop(); refreshJob(); };
 const currentWeather = () => (JOBS[job].weather ? WEATHER_PRESETS[JOBS[job].weather] : weather);
 function refreshJob() { view.setJob(JOBS[job]); $('brief').replaceChildren(el('b', { textContent: JOBS[job].name }), JOBS[job].brief); weatherPane(); refreshBuild(); }
 
 const SLIDERS = [['wind', 'Wind speed at 10 m', 0, 20, 0.5, (v) => `${v} m/s`], ['from', 'Wind from', 0, 355, 5, (v) => `${['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(v / 45) % 8]} (${v}°)`],
   ['gust', 'Gust strength', 0, 5, 0.1, (v) => `±${(+v).toFixed(1)} m/s`], ['temp', 'Air temperature', -30, 45, 1, (v) => `${v} °C`], ['elevation', 'Site elevation', 0, 5000, 100, (v) => `${v} m`]];
+const MORE = [['sun', 'Sunlight', 0, 1000, 50, (v) => `${v} W/m²`], ['current', 'Sea current, same way as the wind', 0, 1.5, 0.1, (v) => `${(+v).toFixed(1)} m/s`]];
 function weatherPane() {
-  const locked = !!JOBS[job].weather, w = currentWeather(), pane = $('weather'); pane.replaceChildren();
-  const density = el('p', { className: 'note' }), show = () => { density.textContent = `Air density ${airDensity(w).toFixed(3)} kg/m³. ${{ quad: 'Thinner air means faster propellers and more power to hover.', rocket: 'Thinner air means less drag, so rockets climb higher but land faster.', balloon: 'Wind grows with height, with a jet stream near 11 km.' }[kind]} Cold weakens the battery.`; };
+  const locked = !!JOBS[job].weather, w = { sun: 800, current: 0, ...currentWeather() }, pane = $('weather'); pane.replaceChildren();
+  const density = el('p', { className: 'note' }), show = () => { density.textContent = `Air density ${airDensity(w).toFixed(3)} kg/m³. ${{ quad: 'Thinner air means faster propellers and more power to hover.', rocket: 'Thinner air means less drag, so rockets climb higher but land faster.', balloon: 'Wind grows with height, with a jet stream near 11 km.', custom: 'Thinner air gives wings and propellers less to push on.' }[kind]} Cold weakens the battery.`; };
   pane.append(el('p', { className: 'note', textContent: locked ? 'This job sets its own weather. Switch to Free flight to change it.' : 'You can change the wind during a flight.' }));
   if (!locked) pane.append(el('div', { className: 'presets' }, ...Object.values(WEATHER_PRESETS).map((p) => el('button', { textContent: p.name, onclick: () => { weather = { ...p }; changed(); weatherPane(); } }))));
   const changed = () => { store.set('weather', weather); if (flight?.job === job) flight.worker?.postMessage({ type: 'weather', weather }); refreshBuild(); };
-  for (const [k, name, min, max, step, fmt] of SLIDERS) {
+  for (const [k, name, min, max, step, fmt] of kind === 'custom' ? [...SLIDERS, ...MORE] : SLIDERS) {
     const out = el('output', { textContent: fmt(w[k]) }), input = el('input', { type: 'range', min, max, step, value: w[k], disabled: locked });
-    input.oninput = () => { weather[k] = +input.value; out.textContent = fmt(input.value); show(); changed(); };
+    input.oninput = () => { weather[k] = w[k] = +input.value; out.textContent = fmt(input.value); show(); changed(); };
     pane.append(el('label', { className: 'slider' }, name, out, input));
   }
   show(); pane.append(density);
@@ -77,7 +82,42 @@ function weatherPane() {
 
 // ---- Workshop
 // Each slot folds away to one line. Long lists get filters.
+const builder = new Builder($('slots'), {
+  onChange: (slots) => { build = builder.design; toWorkshop(); refreshBuild(slots); },
+  onSelect: (slot) => { toWorkshop(); view.select(slot); },
+});
+
+/** Start from a complete example, or from nothing. */
+async function openProject({ design, code, job: j, base }) {
+  toWorkshop(); if (flight) { flight = null; $('play').disabled = $('csv').disabled = true; head = 0; }
+  build = cleanDesign(design); job = JOBS[j] && suits(JOBS[j], kind) ? j : 'free'; store.set('job:custom', job); if (base) store.set('base', base);
+  builder.load(build); build = builder.design; builder.draw(); jobs(); refreshJob(); recorder.setKind(kind, craft); editor.reset(code ?? await starter()); store.set('code:custom', editor.code); $('console').replaceChildren(); view.frameCraft(); projectBar();
+}
+/** Saved projects: a design, its code and its job, kept in this browser or in a file. */
+let armed = null;
+function projectBar() {
+  const saved = store.get('projects') ?? {}, name = store.get('project') ?? '', pick = el('select', { ariaLabel: 'Open a project' }), title = el('input', { type: 'text', value: name, placeholder: 'Project name', ariaLabel: 'Project name', maxLength: 60 }), msg = el('small', { role: 'status' });
+  const group = (label, list) => { const g = el('optgroup', { label }); g.append(...list.map(([value, textContent]) => el('option', { value, textContent }))); return g; };
+  pick.append(el('option', { value: '', textContent: 'Open…' }), el('option', { value: 'new', textContent: 'New, empty design' }), group('Complete examples', Object.entries(PROJECTS).map(([k, p]) => [`x:${k}`, `${p.name}: ${JOBS[p.job].name}`])));
+  if (Object.keys(saved).length) pick.append(group('Your projects', Object.keys(saved).sort().map((k) => [`s:${k}`, k])));
+  const now = () => ({ format: 'dead-reckoning-1', name: title.value.trim(), design: builder.design, code: editor.code, job });
+  const keep = () => { if (store.get('project') && saved[name]) return; const u = saved['Before opening another'] = now(); store.set('projects', { ...saved, 'Before opening another': u }); }; // never lose unsaved work
+  pick.onchange = () => {
+    const v = pick.value; keep();
+    if (v === 'new') { store.set('project', ''); openProject({ design: {}, job: 'free', base: 'blank' }); }
+    else if (v.startsWith('x:')) { const k = v.slice(2); store.set('project', ''); openProject({ ...PROJECTS[k], base: k }); }
+    else { const k = v.slice(2); store.set('project', k); openProject(saved[k]); }
+  };
+  const save = el('button', { textContent: 'Save', onclick: () => { const n = title.value.trim(); if (!n) { title.focus(); msg.textContent = 'Give it a name first'; return; } store.set('projects', { ...store.get('projects'), [n]: now() }); store.set('project', n); const ok = store.get('projects')?.[n]; projectBar(); $('projects').querySelector('small').textContent = ok ? `Saved "${n}" in this browser` : 'This browser refused to save. Use Export instead.'; } });
+  const out = el('button', { textContent: 'Export', onclick: () => { const a = el('a', { href: URL.createObjectURL(new Blob([JSON.stringify(now(), null, 1)], { type: 'application/json' })), download: `${(title.value.trim() || 'craft').replace(/[^\w -]+/g, '')}.json` }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); } });
+  const file = el('input', { type: 'file', accept: '.json,application/json', hidden: true }); file.onchange = async () => { try { const p = JSON.parse(await file.files[0].text()); if (!Array.isArray(p.design?.items)) throw 0; keep(); store.set('project', typeof p.name === 'string' ? p.name.slice(0, 60) : ''); await openProject({ design: p.design, code: typeof p.code === 'string' ? p.code : undefined, job: p.job }); } catch { msg.textContent = 'That file is not a Dead Reckoning project'; } };
+  const del = saved[name] && el('button', { textContent: armed === name ? 'Really delete?' : 'Delete', onclick: () => { if (armed !== name) { armed = name; projectBar(); return; } armed = null; const all = store.get('projects'); delete all[name]; store.set('projects', all); store.set('project', ''); projectBar(); } });
+  $('projects').replaceChildren(pick, title, save, out, el('button', { textContent: 'Import', onclick: () => file.click() }), ...(del ? [del] : []), file, msg);
+}
+
 function slots() {
+  $('projects').hidden = kind !== 'custom';
+  if (kind === 'custom') { $('sliders').replaceChildren(); builder.load(build); build = builder.design; builder.draw(); projectBar(); return; }
   const k = KINDS[kind]; $('slots').replaceChildren(); $('sliders').replaceChildren();
   for (const [slot, name] of k.slots) {
     const chosen = el('span', { className: 'chosen' }), box = el('div', { className: 'options' });
@@ -116,7 +156,7 @@ function motorFilters(all, list) {
 
 /** What each part weighs, and how much it adds to the craft's resistance to turning. */
 function massTable() {
-  const names = Object.fromEntries(KINDS[kind].slots), rows = new Map();
+  const names = kind === 'custom' ? Object.fromEntries(build.items.map((it, i) => [`i${i}`, `${label(it).split(' · ')[0]}`])) : Object.fromEntries(KINDS[kind].slots), rows = new Map();
   for (const p of craft.parts) {
     const name = p.slot === 'esp32' ? 'ESP32 and wiring' : names[p.slot] ?? p.slot, r = rows.get(name) ?? [0, 0, 0, 0], own = ownInertia(p), [x, y, z] = p.pos.map((v, i) => v - craft.com[i]);
     r[0] += p.mass; if (!p.tethered) [y * y + z * z, x * x + z * z, x * x + y * y].forEach((d, i) => { r[i + 1] += own[i] + p.mass * d; });
@@ -127,9 +167,10 @@ function massTable() {
   $('mass').replaceChildren(el('thead', {}, row('th', ['Part', 'g', 'Ix', 'Iy', 'Iz'])), el('tbody', {}, ...[...rows].sort((a, b) => b[1][0] - a[1][0]).map(([n, r]) => row('td', [n, ...line(r)]))), el('tfoot', {}, row('td', ['Total', ...line([craft.mass, ...craft.I])])));
 }
 
+const shown = () => (kind === 'custom' ? { xray: true, selected: builder.slot } : {});
 function refreshBuild(changed = []) {
   craft = assemble(kind, build); est = estimate(craft, currentWeather()); store.set(`build:${kind}`, build);
-  if (mode === 'workshop') view.setCraft(craft, changed);
+  if (mode === 'workshop') view.setCraft(craft, changed, shown());
   $('stats').replaceChildren(...est.stats.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v }))));
   $('warn').textContent = craft.problems[0] ?? est.warn ?? '';
   massTable(); refreshLaunch();
@@ -138,10 +179,19 @@ function refreshBuild(changed = []) {
 
 // Click a part in the 3D view to find it in the list
 let down = null;
-view.renderer.domElement.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+let grab = null; // a part being dragged
+$('view').addEventListener('pointerdown', (e) => {
+  down = [e.clientX, e.clientY];
+  if (kind !== 'custom' || mode !== 'workshop' || e.button || e.target !== view.renderer.domElement || !builder.slot || !e.isPrimary) return;
+  const g = view.grab(e, builder.slot); if (!g) return;
+  grab = { ...g, id: e.pointerId, start: { ...build.items[builder.sel] }, moved: false }; view.controls.enabled = false; builder.note = null; e.target.setPointerCapture(e.pointerId);
+}, true);
+$('view').addEventListener('pointermove', (e) => { if (!grab || e.pointerId !== grab.id || (!grab.moved && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 5)) return; grab.moved = true; const d = grab.move(e); if (d) builder.drag(grab.start, d, grab.twin); });
+for (const n of ['pointerup', 'pointercancel']) $('view').addEventListener(n, () => { if (!grab) return; const moved = grab.moved; grab.end(); grab = null; view.controls.enabled = true; builder.note = null; if (moved) { refreshBuild(); down = null; } }, true);
 view.renderer.domElement.addEventListener('pointerup', (e) => {
   if (mode !== 'workshop' || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
-  const slot = view.pick(e), s = $(`slot-${slot}`); if (!s) return;
+  const slot = view.pick(e); if (kind === 'custom') { if (slot !== builder.slot) { if (slot) tab('build'); builder.selectSlot(slot); } return; }
+  const s = $(`slot-${slot}`); if (!s) return;
   tab('build'); s.open = true; s.scrollIntoView({ block: 'center', behavior: view.still ? 'auto' : 'smooth' }); s.classList.add('flash'); setTimeout(() => s.classList.remove('flash'), 900);
 });
 
@@ -150,8 +200,9 @@ const EXAMPLES = {
   quad: [['hover', 'First hover'], ['blank', 'Blank'], ['hold', 'Position hold (spoiler)']],
   rocket: [['ballistic', 'First launch'], ['empty', 'Blank'], ['deploy', 'Dual deploy (spoiler)'], ['rollhold', 'Dual deploy with fin steering (spoiler)']],
   balloon: [['ride', 'First balloon'], ['empty', 'Blank'], ['float', 'Float and cut away (spoiler)']],
+  custom: [['projects/blank', 'Blank'], ...Object.entries(PROJECTS).map(([k, p]) => [`projects/${k}`, `Code for: ${p.name}`])],
 };
-const starter = () => cpp(`${EXAMPLES[kind][0][0]}.cpp`), savedCode = () => [store.get(`code:${kind}`), kind === 'quad' && store.get('code')].find((c) => typeof c === 'string' && c.trim());
+const starter = () => cpp(kind === 'custom' ? `projects/${PROJECTS[store.get('base')] ? store.get('base') : 'blank'}.cpp` : `${EXAMPLES[kind][0][0]}.cpp`), savedCode = () => [store.get(`code:${kind}`), kind === 'quad' && store.get('code')].find((c) => typeof c === 'string' && c.trim());
 const [header, first] = await Promise.all([cpp('drone.h'), savedCode() ?? starter()]);
 const editor = new Editor($('editor'), { code: first, onChange: (c) => store.set(`code:${kind}`, c), onRun: launch });
 async function loadCode() { const k = kind, code = savedCode() ?? await starter(); if (k === kind) { editor.reset(code); file('sketch'); } }
@@ -159,8 +210,9 @@ function examples() { $('examples').replaceChildren(el('option', { value: '', te
 readOnly($('header'), header);
 function file(which) { const h = which === 'header'; $('editor').hidden = h; $('header').hidden = !h; $('fSketch').setAttribute('aria-pressed', !h); $('fHeader').setAttribute('aria-pressed', h); $('copy').hidden = !h; $('examples').hidden = h; }
 $('fSketch').onclick = () => file('sketch'); $('fHeader').onclick = () => file('header');
+const parts = () => `\nThe craft weighs ${craft.mass.toFixed(2)} kg. ${est.stats.map((s) => s.join(' ')).join(', ')}. Its parts, with positions in cm (forward, left, up):\n${build.items.map((it) => `- ${label(it)} at (${[it.x, it.y, it.z].map((v) => Math.round(v * 100)).join(', ')})${it.t === 'surface' ? `, pointing outward at ${it.ang} degrees (0 left, 90 up)` : ''}${it.mir ? ', mirrored on the right' : ''}`).join('\n')}\n`;
 $('copy').onclick = async () => {
-  const brief = `Write a sketch for a simulated ${KINDS[kind].name.toLowerCase()}. Use only what this header provides, and mind its axis and sign conventions. Job: ${JOBS[job].brief}\n\n--- drone.h ---\n${header}\n--- working starter sketch ---\n${await starter()}`;
+  const brief = `Write a sketch for a simulated ${kind === 'custom' ? 'craft of my own design' : NAMES[kind].toLowerCase()}. Use only what this header provides, and mind its axis and sign conventions. Job: ${JOBS[job].brief}\n${kind === 'custom' ? parts() : ''}\n--- drone.h ---\n${header}\n--- working starter sketch ---\n${await starter()}`;
   try { await navigator.clipboard.writeText(brief); $('copy').textContent = 'Copied'; } catch { $('copy').textContent = 'Your browser blocked copying'; }
   setTimeout(() => { $('copy').textContent = 'Copy for an AI chat'; }, 1800);
 };
@@ -222,7 +274,7 @@ async function launch() {
     return;
   }
   flight?.worker?.terminate();
-  $('hud').replaceChildren(); $('zoom').setAttribute('aria-pressed', false); recorder.clear(); recorder.dt = craft.sampleDt; recorder.setPlotNames([]); head = 0; playing = true;
+  $('hud').replaceChildren(); $('zoom').setAttribute('aria-pressed', false); recorder.clear(); recorder.dt = craft.sampleDt; recorder.setPlotNames([]); head = 0; playing = true; if (kind === 'custom') { recorder.setKind(kind, craft); recorder.dt = craft.sampleDt; }
   const worker = new Worker(new URL('./sim-worker.js', import.meta.url), { type: 'module' });
   const f = flight = { worker, craft, job, weather: { ...currentWeather() }, done: false, outcome: null, ended: false, shown: 0, simT: 0, pending: true };
   worker.onmessage = ({ data }) => receive(f, data);
@@ -257,7 +309,7 @@ function toWorkshop() {
   if (inAir()) stop();
   $('card').hidden = true;
   if (mode === 'workshop') return;
-  mode = 'workshop'; playing = false; $('hud').hidden = $('arrows').hidden = true; $('brief').hidden = false; view.setCraft(craft); view.setJob(JOBS[job]); view.frameCraft();
+  mode = 'workshop'; playing = false; $('hud').hidden = $('arrows').hidden = true; $('brief').hidden = false; view.setCraft(craft, [], shown()); view.setJob(JOBS[job]); view.frameCraft();
 }
 
 function finish() {
@@ -278,7 +330,7 @@ function finish() {
 
 // ---- Transport
 $('play').onclick = () => { if (!flight) return; showFlight(); if (!playing && flight.done && head >= recorder.end - 0.02) head = 0; playing = !playing; $('card').hidden = true; };
-const SPEEDS = { quad: [0.25, 1, 2, 8, 30], rocket: [0.1, 0.25, 1, 4, 15], balloon: [1, 10, 30, 100, 300] };
+const SPEEDS = { quad: [0.25, 1, 2, 8, 30], rocket: [0.1, 0.25, 1, 4, 15], balloon: [1, 10, 30, 100, 300], custom: [0.25, 1, 4, 15, 60] };
 function setSpeeds() {
   if (!SPEEDS[kind].includes(speed)) speed = kind === 'balloon' ? 30 : 1;
   $('speeds').replaceChildren(...SPEEDS[kind].map((s) => { const b = el('button', { textContent: `${s === 0.25 ? '¼' : s}×`, onclick: () => { speed = s; setSpeeds(); $('speeds').children[SPEEDS[kind].indexOf(s)].focus(); } }); b.setAttribute('aria-pressed', s === speed); return b; }));
@@ -287,15 +339,26 @@ setSpeeds();
 $('zoom').onclick = () => { recorder.all = !recorder.all; $('zoom').setAttribute('aria-pressed', recorder.all); recorder.dirty = true; if (!recorder.all) { recorder.t1 = Math.max(recorder.window, head + recorder.window / 2); recorder.t0 = recorder.t1 - recorder.window; } };
 $('csv').onclick = () => { const a = el('a', { href: URL.createObjectURL(new Blob([recorder.csv()], { type: 'text/csv' })), download: 'flight.csv' }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
 $('arrows').onclick = () => { view.showArrows = !view.showArrows; $('arrows').setAttribute('aria-pressed', view.showArrows); };
-addEventListener('keydown', (e) => { if (e.key === ' ' && !e.target.closest('input, select, button, .cm-editor') && flight) { e.preventDefault(); $('play').click(); } });
+addEventListener('keydown', (e) => {
+  if (kind === 'custom' && mode === 'workshop' && !e.target.closest('input, select, .cm-editor')) {
+    if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); builder.remove(); return; }
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); if (e.shiftKey) builder.step(builder.redo, builder.undo); else builder.step(builder.undo, builder.redo); return; }
+  }
+  if (e.key === ' ' && !e.target.closest('input, select, button, .cm-editor') && flight) { e.preventDefault(); $('play').click(); } });
 
 const metres = (v) => (Math.abs(v) >= 10000 ? `${(v / 1000).toFixed(2)} km` : `${v.toFixed(Math.abs(v) < 100 ? 1 : 0)} m`);
+let gates = 0, first0 = [0, 0];
 function hud(s) {
-  const j = JOBS[flight.job], goal = j.radius || j.band, speedNow = Math.hypot(s[F.vx], s[F.vy], s[F.vz]), rows = [['Height', metres(s[F.z])]];
+  gates = recorder.events.reduce((n, e) => n + (e.kind === 'success' && e.t <= head + 0.05 && e.text.startsWith('Gate ')), 0); view.setGate(gates); const f0 = recorder.at(0); first0 = [f0[F.x], f0[F.y]];
+  const j = JOBS[flight.job], goal = (j.radius || j.band) && !j.course, speedNow = Math.hypot(s[F.vx], s[F.vy], s[F.vz]), rows = [['Height', metres(s[F.z])]];
   if (j.radius) rows.push(['To target', metres(s[F.dist])]);
   if (kind === 'rocket') rows.push(['Speed', s[F.mach] > 0.8 ? `Mach ${s[F.mach].toFixed(2)}` : `${speedNow.toFixed(0)} m/s`], ['Load', `${s[F.accel].toFixed(1)} g`], ['From pad', metres(Math.hypot(s[F.x], s[F.y]))]);
   else if (kind === 'balloon') rows.push(['Climb', `${s[F.vz].toFixed(1)} m/s`], ['Balloon', s[F.balloon] ? `${s[F.balloon].toFixed(1)} m wide` : 'gone'], ['Outside', `${(s[F.rho] / 1.225 * 100).toFixed(0)}% air`], ['From pad', metres(Math.hypot(s[F.x], s[F.y]))]);
-  else rows.push(['Speed', `${speedNow.toFixed(1)} m/s`]);
+  else if (kind === 'custom') {
+    const has = recorder.has; rows.push(['Speed', `${speedNow.toFixed(speedNow < 100 ? 1 : 0)} m/s`]); if (has.has('surface')) rows.push(['Airspeed', `${s[F.airspeed].toFixed(1)} m/s`]);
+    if (has.has('water')) rows.push(['Depth', metres(Math.max(0, s[F.depth]))]); if (has.has('envelope')) rows.push(['Balloon', s[F.balloon] ? `${s[F.balloon].toFixed(1)} m wide` : 'gone']); if (has.has('solar')) rows.push(['Solar', `${s[F.solar].toFixed(0)} W`]);
+    if (j.course) rows.push(['Gate', `${gates} of ${j.course.length}`]); else if (!j.radius) rows.push(['From start', metres(Math.hypot(s[F.x] - first0[0], s[F.y] - first0[1]))]);
+  } else rows.push(['Speed', `${speedNow.toFixed(1)} m/s`]);
   rows.push(['Wind', `${s[F.wind].toFixed(1)} m/s`], ['Battery', `${Math.max(0, s[F.soc] * 100).toFixed(0)}%`]);
   const h = $('hud');
   if (h.childElementCount !== (goal ? 2 : 1)) { h.replaceChildren(el('dl')); if (goal) h.append(el('label', { id: 'hold' }, el('span'), el('progress', { max: j.hold }))); }
@@ -307,7 +370,7 @@ function hud(s) {
 const windVector = () => { const w = currentWeather(), a = w.from * Math.PI / 180; return [-Math.sin(a) * w.wind, -Math.cos(a) * w.wind, 0]; };
 view.still = matchMedia('(prefers-reduced-motion: reduce)').matches;
 $('count').textContent = `${count} parts`;
-recorder.setKind(kind); slots(); jobs(); examples(); refreshJob(); view.frameCraft();
+slots(); craft = assemble(kind, build); recorder.setKind(kind, craft); jobs(); examples(); refreshJob(); view.frameCraft();
 
 let before = performance.now();
 function frame(now) {
@@ -323,7 +386,7 @@ function frame(now) {
   const s = mode === 'flight' ? recorder.at(head) : null;
   if (s) hud(s);
   $('play').textContent = playing ? 'Pause' : 'Play'; $('clock').textContent = `${head < 600 ? `${head.toFixed(1)} s` : clock(head)}${inAir() && playing ? ' · live' : ''}`;
-  view.render(s, dt * (mode === 'flight' ? (playing ? speed : 0) : 1), windVector(), s ? recorder.trail(head, kind === 'balloon' ? 900 : 25) : null, s && kind === 'rocket' ? recorder.smoke(head) : []);
+  view.render(s, dt * (mode === 'flight' ? (playing ? speed : 0) : 1), windVector(), s ? recorder.trail(head, kind === 'balloon' ? 900 : 25) : null, s && (kind === 'rocket' || kind === 'custom') ? recorder.smoke(head) : []);
   recorder.draw(head);
   requestAnimationFrame(frame);
 }

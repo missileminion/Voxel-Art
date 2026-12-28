@@ -71,6 +71,10 @@ to WebAssembly and use the game's own `drone.h`; they are not run on an emulated
 - `drone/vendor/`: Clang for WebAssembly (25 MB, downloaded once, then cached by the browser) and the code editor. Rebuild with `tools/drone/vendor.sh`.
 
 Compiling and flying both happen in the browser, in workers; an endless loop in a sketch only ends that flight.
+**Your own design** is the free-form builder: put any part anywhere (drag it in the 3D view or type a position), mirror it, wire it to an output, and save or export the whole project. Its library covers motors and propellers, underwater thrusters, solid motors, wings with control flaps, tubes and sealed hulls, foam, solar cells, parachutes, balloons, burn wires, valves, pumps and ballast tanks. Seven complete examples come with code: a plane, a solar glider, a six-motor copter, a cluster rocket, a balloon-dropped glider, a catamaran and a submarine.
+
+Not modelled: waves, propeller wash over the tail, water dragged along by a hull, structural failure, and collisions with trees.
+
 Tests compile the real sketches and fly them: `node --test drone/test/*.test.mjs`.
 
 Measured data: 400 motor thrust curves from ThrustCurve.org (via the `thrustcurve-db` npm package, ISC), 15 propellers from the UIUC Propeller

@@ -38,7 +38,7 @@ export const load = async (...names) => { for (const n of names) wasm[n] = await
 export const quad = (b) => assemble('quad', { ...KINDS.quad.start, ...b });
 
 export async function fly(sketch, { kind = 'quad', build = {}, weather = W.calm, job = 'free', seconds = 30, seed = 1, log = [] } = {}) {
-  const craft = assemble(kind, { ...KINDS[kind].start, ...build });
+  const craft = assemble(kind, kind === 'custom' ? build : { ...KINDS[kind].start, ...build });
   const est = estimate(craft, weather);
   const sim = new Sim({ craft, weather, job, seed });
   const s = await Sketch.create(sketch, sim, est.hover, (l) => log.push(l));

@@ -6,7 +6,6 @@ export class Sketch {
     const s = new Sketch();
     s.sim = sim; s.line = '';
     const text = (ptr, len) => new TextDecoder().decode(new Uint8Array(s.memory.buffer, ptr, Math.min(len, 4096)));
-    const T = sim.job.target;
     const read = [
       () => sim.sens.gyro[0], () => sim.sens.gyro[1], () => sim.sens.gyro[2],
       () => sim.sens.accel[0], () => sim.sens.accel[1], () => sim.sens.accel[2],
@@ -14,8 +13,8 @@ export class Sketch {
       () => sim.sens.gpsP[0], () => sim.sens.gpsP[1], () => sim.sens.gpsP[2],
       () => sim.sens.gpsV[0], () => sim.sens.gpsV[1], () => sim.sens.gpsV[2], () => sim.sens.gpsCount,
       () => sim.sens.volts, () => sim.sens.amps, () => sim.t, () => hoverThrottle, () => sim.mass,
-      () => T[0], () => T[1], () => T[2],
-      () => sim.sens.pressure, () => sim.sens.temp, () => sim.sens.over,
+      () => sim.target[0], () => sim.target[1], () => sim.target[2],
+      () => sim.sens.pressure, () => sim.sens.temp, () => sim.sens.over, () => sim.sens.pitot, () => sim.sens.depth, () => sim.gate, () => sim.soc,
     ];
     const env = {
       sense: (id) => read[id]?.() ?? 0,
